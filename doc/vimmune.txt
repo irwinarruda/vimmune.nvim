@@ -1,0 +1,169 @@
+*vimmune.txt*    AI security audit between lazy.nvim and your plugin updates
+
+==============================================================================
+CONTENTS                                                    *vimmune-contents*
+
+  1. Introduction ............................ |vimmune-intro|
+  2. Setup ................................... |vimmune-setup|
+  3. Audit flow .............................. |vimmune-flow|
+  4. Thread view ............................. |vimmune-view|
+  5. Commands ................................ |vimmune-commands|
+  6. Security file ........................... |vimmune-file|
+  7. Providers ............................... |vimmune-providers|
+  8. Configuration ........................... |vimmune-config|
+  9. Limits .................................. |vimmune-limits|
+
+==============================================================================
+1. INTRODUCTION                                                *vimmune-intro*
+
+vimmune reviews every pending lazy.nvim update with an AI reviewer before it
+reaches your machine. It hunts what can harm the computer: malware and
+backdoors, remote code execution, theft of keys, tokens and credentials,
+sending your data anywhere, telemetry that is not strictly opt-in,
+persistence, destructive file operations, obfuscation, rewritten history and
+text written to fool AI reviewers. It does not hunt bugs or style.
+
+It adds one button to |:Lazy|: Audit (A), right after Update.
+
+==============================================================================
+2. SETUP                                                       *vimmune-setup*
+
+Requires Neovim 0.10+, lazy.nvim, git, and `claude` or `codex` on your PATH
+and logged in. >lua
+
+  {
+    "irwinarruda/vimmune.nvim",
+    import = "vimmune.spec",
+    event = "VeryLazy",
+    cmd = "Vimmune",
+    opts = {},
+  }
+<
+`import = "vimmune.spec"` turns the security file into lazy spec fragments
+on every spec load: `pin = true` for blocked updates and `enabled = false`
+for quarantined packages. Without it vimmune still blocks updates in the
+running session, but lazy will not enforce them after a restart.
+
+Run `:checkhealth vimmune` to verify the setup and the providers.
+
+==============================================================================
+3. AUDIT FLOW                                                   *vimmune-flow*
+
+1. lazy's check fetches, and vimmune lists every git plugin whose installed
+   commit differs from the one lazy would update to.
+2. For each update it writes a workspace: the diff, a snapshot of the new
+   commit, the commits, and a pattern scan for red flags.
+3. One AI thread reviews all updates and ends with a verdict per plugin.
+4. Approved updates are installed at exactly the reviewed commit. Blocked
+   updates are pinned in the security file.
+5. On a blocked plugin, `s` deep-scans the version you have installed. If it
+   is malicious too, vimmune quarantines and uninstalls it.
+
+No verdict means nothing changes: approved is the only path to an install.
+A pinned plugin is reviewed again once upstream moves past the blocked
+commit.
+
+==============================================================================
+4. THREAD VIEW                                                  *vimmune-view*
+
+The float shows the updates, then the thread: your request, the reviewer's
+thinking, every tool call with its output, its reply, and the verdicts.
+
+  <Tab> za <CR>  fold or unfold the block or plugin under the cursor
+  zM / zR        fold / unfold every block
+  ]] / [[        next / previous block
+  i              ask the reviewer a follow-up question
+  s              deep-scan the installed version of the plugin under cursor
+  a              install the approved updates (when auto_update is off)
+  d              open the diff of the update under the cursor
+  r              run the audit again
+  m              choose the provider, model and effort (|vimmune-model|)
+  <C-c>          stop the review
+  q <Esc>        close; the review keeps running and |:Vimmune| reopens it
+  ?              list these keys
+
+==============================================================================
+5. COMMANDS                                                 *vimmune-commands*
+
+                                                                    *:Vimmune*
+:Vimmune                  Reopen the last review, or start an audit.
+:Vimmune audit            Audit pending updates. Same as `:Lazy audit` and
+                          the Audit (A) button.
+:Vimmune scan {plugin}    Deep-scan an installed package.
+:Vimmune release {plugin} Undo a pin or a quarantine.
+:Vimmune model            Choose the provider, model and effort for the
+                          next reviews (|vimmune-model|).
+
+==============================================================================
+6. SECURITY FILE                                                *vimmune-file*
+
+                                                      *g:vimmune_lockfile*
+`vimmune.json` lives next to `lazy-lock.json` so it is versioned with your
+config. Set |g:vimmune_lockfile| before lazy loads to move it.
+
+`pinned`       blocked updates: the commit kept, the commit blocked, risk,
+               summary, findings, provider, model and date.
+`quarantined`  packages whose installed copy was found malicious.
+
+==============================================================================
+7. PROVIDERS                                               *vimmune-providers*
+
+Each provider is an adapter with the same contract (start a session, send a
+turn, interrupt, stop) that turns its CLI's stream into one set of events.
+The thread and the view only see those events.
+
+claude   `claude -p` in stream-json mode. Tools limited to Read, Grep and
+         Glob in restricted mode; no MCP servers, hooks or CLAUDE.md. Reads
+         only the review workspace and the plugins under review.
+codex    `codex app-server` over JSON-RPC. Read-only sandbox without
+         network, approvals never asked, web search off, apps, plugins,
+         memories and hooks disabled. Without a configured model it uses the
+         account's default.
+
+                                                               *vimmune-model*
+Model picker: `m` in the thread view or `:Vimmune model`. One list holds
+every model of both providers, fetched live from each CLI, then the effort
+levels the chosen model accepts. The choice is saved per machine in
+`stdpath("state")/vimmune/selection.json` and wins over the config until the
+next pick. Picking while a review runs restarts it on the new model; after it
+finished, the next review uses it and `r` runs the audit again.
+
+==============================================================================
+8. CONFIGURATION                                              *vimmune-config*
+
+Defaults (the model picker's choice wins over `provider`, `model` and
+`effort`): >lua
+
+  {
+    provider = "claude",
+    providers = {
+      claude = { cmd = "claude", model = nil, effort = "high" },
+      codex = { cmd = "codex", model = nil, effort = "high",
+                summary = "detailed" },
+    },
+    lazy_key = "A",        -- false leaves :Lazy alone
+    auto_update = true,    -- install approved updates when the audit ends
+    auto_uninstall = true, -- uninstall a package a deep scan finds malicious
+    inline_diff_kb = 96,   -- larger diffs are read from the workspace
+    ui = {
+      size = { width = 0.86, height = 0.86 },
+      border = "rounded",
+      thinking = "auto",   -- "auto", "open" or "closed"
+    },
+  }
+<
+==============================================================================
+9. LIMITS                                                     *vimmune-limits*
+
+- An AI review lowers the risk; it does not remove it. The pattern scan's
+  hits stay on screen whatever the verdict says.
+- The build step of an approved update runs as part of the update.
+- Uninstalling does not unload code that already ran: restart Neovim after a
+  quarantine.
+- On a brand-new machine lazy installs everything before it reads
+  `vimmune.spec`, so a quarantined plugin can be installed once and is
+  disabled on the next spec load. Remove quarantined plugins from your
+  config.
+- Only git plugins managed by lazy are audited.
+
+ vim:tw=78:ts=8:ft=help:norl:
