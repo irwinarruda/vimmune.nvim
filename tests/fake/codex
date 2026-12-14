@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for `codex app-server` in tests: a scripted JSON-RPC server
+exec nvim --clean -l "$(dirname "$0")/codex.lua" "$@"

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for the claude CLI in tests: replays a stream-json session
+exec nvim --clean -l "$(dirname "$0")/claude.lua" "$@"
