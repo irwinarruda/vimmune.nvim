@@ -124,7 +124,7 @@ local function headline(split)
   end
   if waiting then
     parts[#parts + 1] = "updating when done"
-  elseif #split.busy == 0 and #split.todo > 0 and cfg().lazy_key then
+  elseif #split.busy == 0 and #split.todo + #split.held > 0 and cfg().lazy_key then
     parts[#parts + 1] = cfg().lazy_key .. " for details"
   end
   return table.concat(parts, " · "), hl
@@ -319,77 +319,91 @@ function M.request(kind, names, opts, fetched)
     return install(split.go)
   end
 
-  local missing = vim.list_extend(vim.list_slice(split.todo), split.busy)
-  local why = #split.todo > 0 and no_reviewer()
-  -- built again as verdicts land behind the question
-  local function lines()
-    local ret = {}
-    for i, name in ipairs(missing) do
+  -- the first answer decides what is asked about; verdicts that land while the
+  -- question is open change what it says and offers
+  local asked = vim.list_extend(vim.list_slice(split.todo), split.busy)
+  require("vimmune.ui.confirm").open(function()
+    split = M.split(names)
+    local missing = #split.todo + #split.busy
+    local lines = {}
+    for i, name in ipairs(asked) do
       if i > 6 then
-        ret[#ret + 1] = { { ("  … %d more"):format(#missing - 6), "VimmuneDim" } }
+        lines[i] = { { ("  … %d more"):format(#asked - 6), "VimmuneDim" } }
         break
       end
-      local s = lazy.updates[name] and status.update(lazy.updates[name]) or status.package(name)
-      ret[#ret + 1] = { { "  " .. name }, { "  " .. s.label, s.hl } }
+      local s = status.of(name)
+      lines[i] = { { "  " .. name }, { "  " .. s.label, s.hl } }
     end
+    local before_it = vim.tbl_filter(function(name)
+      return not vim.tbl_contains(asked, name)
+    end, split.held)
+    if #before_it > 0 then
+      local who = #before_it == 1 and before_it[1] .. " stays" or #before_it .. " more stay"
+      lines[#lines + 1] = { { "  " .. who .. " blocked, whatever you pick", "VimmuneDim" } }
+    end
+    local why = #split.todo > 0 and no_reviewer()
     if why then
-      ret[#ret + 1] = { { "  " .. why, "VimmuneWarn" } }
+      lines[#lines + 1] = { { "  " .. why, "VimmuneWarn" } }
     end
-    return ret
-  end
-  local choices = {
-    why and {
-      key = "m",
-      label = "Pick another reviewer",
-      run = function()
-        require("vimmune.ui.picker").open()
-      end,
-    } or {
-      key = "a",
-      label = #split.todo > 0 and "Audit, then update what passes" or "Update what passes when the audits end",
-      run = function()
-        before(kind, function()
-          review.start(M.split(names).todo, "update")
-          M.install_when_done(names)
+
+    local choices = {}
+    if why then
+      choices[1] = {
+        key = "m",
+        label = "Pick another reviewer",
+        run = function()
+          require("vimmune.ui.picker").open()
+        end,
+      }
+    elseif missing > 0 then
+      choices[1] = {
+        key = "a",
+        label = #split.todo > 0 and "Audit, then update what passes" or "Update what passes when the audits end",
+        run = function()
+          before(kind, function()
+            review.start(M.split(names).todo, "update")
+            M.install_when_done(names)
+            redraw()
+          end)
+        end,
+      }
+    end
+    if #split.go > 0 then
+      choices[#choices + 1] = {
+        key = "s",
+        label = missing > 0 and ("Update the %d that passed now"):format(#split.go) or ("Update the %d that passed"):format(#split.go),
+        run = function()
+          install(split.go)
+        end,
+      }
+    end
+    if waiting then
+      choices[#choices + 1] = {
+        key = "c",
+        label = "Do not update when the audits end",
+        run = function()
+          waiting = nil
           redraw()
-        end)
-      end,
-    },
-  }
-  if #split.go > 0 then
-    choices[#choices + 1] = {
-      key = "s",
-      label = ("Update the %d that passed now"):format(#split.go),
-      run = function()
-        install(split.go)
-      end,
+        end,
+      }
+    end
+    return {
+      title = missing > 0 and ("%d of %s not audited yet"):format(missing, plural(split.total, "update"))
+        or ("%s audited"):format(plural(split.total, "update")),
+      lines = lines,
+      choices = choices,
+      -- skips the whole point of vimmune, so it is never next to the default
+      apart = missing > 0 and {
+        key = "!",
+        label = ("Update %d now, %d not audited"):format(#split.go + missing, missing),
+        hl = "VimmuneWarn",
+        run = function()
+          waiting = nil
+          original[kind](opts or (names and { plugins = vim.tbl_map(lazy.get, names) }))
+        end,
+      } or nil,
     }
-  end
-  if waiting then
-    choices[#choices + 1] = {
-      key = "c",
-      label = "Do not update when the audits end",
-      run = function()
-        waiting = nil
-        redraw()
-      end,
-    }
-  end
-  require("vimmune.ui.confirm").open({
-    title = ("%d of %s not audited yet"):format(#missing, plural(split.total, "update")),
-    lines = lines,
-    choices = choices,
-    -- skips the whole point of vimmune, so it is never next to the default
-    apart = {
-      key = "!",
-      label = "Update without the audit",
-      hl = "VimmuneWarn",
-      run = function()
-        waiting = nil
-        original[kind](opts or (names and { plugins = vim.tbl_map(lazy.get, names) }))
-      end,
-    },
-  })
+  end)
 end
 
 ---@param plugins? (string|LazyPlugin)[]

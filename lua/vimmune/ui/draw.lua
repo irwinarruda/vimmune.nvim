@@ -57,15 +57,15 @@ function Lines.new(width)
   return setmetatable({ lines = {}, hls = {}, marks = {}, right = {}, rows = {}, width = width }, Lines)
 end
 
----@param chunks {[1]: string, [2]?: string}[]
+---@param chunks {[1]: string, [2]?: string|string[]}[]
 ---@param meta? table
 function Lines:add(chunks, meta)
   local parts, col = {}, 0
   local lnum = #self.lines
   for _, c in ipairs(chunks) do
     local text = (c[1] or ""):gsub("[\r\n]", " ")
-    if c[2] and #text > 0 then
-      self.hls[#self.hls + 1] = { lnum, col, col + #text, c[2] }
+    for _, hl in ipairs(#text > 0 and (type(c[2]) == "table" and c[2] or { c[2] }) or {}) do
+      self.hls[#self.hls + 1] = { lnum, col, col + #text, hl }
     end
     parts[#parts + 1] = text
     col = col + #text
@@ -317,7 +317,8 @@ end
 -- Writes a built page into its buffer
 ---@param buf integer
 ---@param L vimmune.Lines
-function M.paint(buf, L)
+---@param dim? boolean one quiet color for everything
+function M.paint(buf, L, dim)
   vim.bo[buf].modifiable = true
   api.nvim_buf_set_lines(buf, 0, -1, false, L.lines)
   vim.bo[buf].modifiable = false
@@ -328,7 +329,13 @@ function M.paint(buf, L)
   for _, m in ipairs(L.marks) do
     api.nvim_buf_set_extmark(buf, ns, m[1], m[2], m[3])
   end
+  for i, line in ipairs(dim and L.lines or {}) do
+    api.nvim_buf_set_extmark(buf, ns, i - 1, 0, { end_col = #line, hl_group = "VimmuneDim", priority = 300 })
+  end
   for _, r in ipairs(L.right) do
+    for _, chunk in ipairs(dim and r[2] or {}) do
+      chunk[2] = "VimmuneDim"
+    end
     api.nvim_buf_set_extmark(buf, ns, r[1], 0, { virt_text = r[2], virt_text_pos = "right_align", hl_mode = "combine", priority = 200 })
   end
 end

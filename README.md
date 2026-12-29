@@ -43,16 +43,16 @@ you, and `X` puts the previous version back.
 
 `A` in `:Lazy`, or `:Vimmune`. One list holds the pending updates on top and
 every other installed plugin below. From there you can audit one update, one
-whole package, or a selection of them, and open the thread of any audit: live
-while it runs, or months later from **History**. The thread shows what the
+whole package, or a selection of them, and open any audit: live while it
+runs, or months later from **History**. It shows what the
 reviewer read, thought and concluded, and you can ask it follow-up questions.
 
 | Key | |
 |---|---|
-| `<CR>` | open the audit's thread |
+| `<CR>` | open the audit |
 | `<Tab>` | unfold the verdict in place |
 | `a` | audit: the update if there is one, else the whole package |
-| `s` | audit the version you have installed |
+| `s` | audit the installed version |
 | `A` | audit every update without a verdict |
 | `u` / `U` | update this one / everything, under the same rules as `:Lazy` |
 | `<Space>`, `V`, `*` | select one, a range, or the section; `a`, `s` and `u` act on it |
@@ -65,7 +65,7 @@ reviewer read, thought and concluded, and you can ask it follow-up questions.
 | `1` / `2` | plugins / history |
 | `?` | all keys |
 
-In a thread: `i` asks a question, `r` audits again, `<Tab>` folds a block,
+In an open audit: `i` asks a question, `r` audits again, `<Tab>` folds a block,
 `]]` and `[[` jump between blocks, `q` goes back.
 
 ## How an audit works
@@ -218,7 +218,7 @@ opts = {
     border = "rounded",
     thinking = "auto", -- "auto" shows thinking while it streams, "open", "closed"
     -- no Nerd Font? any one-cell text works
-    icons = { shield = "󰒘", ok = "󰕥", open = "󰒙", alert = "󰻌", wait = "◌", failed = "✗" },
+    icons = { shield = "󰒘", ok = "󰕥", open = "󰒙", released = "󰢏", alert = "󰻌", wait = "◌", failed = "✗" },
   },
 }
 ```

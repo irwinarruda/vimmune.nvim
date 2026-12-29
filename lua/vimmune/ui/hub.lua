@@ -84,7 +84,9 @@ local function update_row(name, data, wide)
   if wide then
     middle = { { D.short(u.from), "VimmuneCommit" }, { " → ", "VimmuneDim" }, { D.short(u.to) .. "  ", "VimmuneCommit" } }
   end
-  middle[#middle + 1] = { activity(name, "update") or s.entry and s.entry.summary or "", "VimmuneDim" }
+  -- unfolded, the whole summary is right below
+  local summary = s.entry and not S.open[name] and s.entry.summary or ""
+  middle[#middle + 1] = { activity(name, "update") or summary, "VimmuneDim" }
   return { key = name, name = name, kind = "update", section = "Updates", status = s, middle = middle, entry = s.entry }
 end
 
@@ -190,8 +192,9 @@ local function header(L)
   }
   local tabs = { { " " } }
   for i, tab in ipairs(TABS) do
-    local title = (" %d %s %d "):format(i, tab:sub(1, 1):upper() .. tab:sub(2), counts[tab])
-    tabs[#tabs + 1] = { title, tab == S.tab and "VimmuneTabActive" or "VimmuneTab" }
+    local hl = tab == S.tab and "VimmuneTabActive" or "VimmuneTab"
+    tabs[#tabs + 1] = { " " .. i, { hl, "VimmuneKey" } }
+    tabs[#tabs + 1] = { (" %s (%d) "):format(tab:sub(1, 1):upper() .. tab:sub(2), counts[tab]), hl }
     tabs[#tabs + 1] = { " " }
   end
   local id = cfg().provider
@@ -226,7 +229,7 @@ local function details(L, row)
   elseif row.status.state == "blocked" and row.kind == "package" then
     hint = "<CR> opens the audit · X goes back to the version before it"
   elseif row.status.state == "blocked" then
-    hint = "<CR> opens the audit · s audits the version you have · R releases it"
+    hint = "<CR> opens the audit · s audits the installed version · R releases it"
   elseif row.status.state == "quarantined" then
     hint = "R releases it, so lazy can install it again"
   elseif row.entry or row.id or row.status.state == "failed" then
@@ -290,27 +293,26 @@ end
 function M.footer()
   local n = vim.tbl_count(S.selected)
   if S.tab == "history" then
-    return { { "<CR>", "thread" }, { "<Tab>", "details" }, { "1", "plugins" }, { "q", "close" }, { "?", "keys" } }
+    return { { "<CR>", "open audit" }, { "<Tab>", "details" }, { "1", "plugins" } }
   elseif n > 0 then
     local ups = vim.tbl_count(vim.tbl_filter(function(name)
       return lazy.updates[name] ~= nil
     end, vim.tbl_keys(S.selected)))
-    local keys = { { "a", "audit " .. n }, { "<Space>", "select" }, { "<Esc>", "clear" }, { "?", "keys" } }
+    local keys = { { "a", "audit " .. n }, { "<Space>", "select" }, { "<Esc>", "clear" } }
     if ups > 0 then
       table.insert(keys, 2, { "u", "update " .. ups })
     end
     return keys
   end
   return {
-    { "<CR>", "thread" },
+    { "<CR>", "open audit" },
+    { "<Tab>", "details" },
     { "a", "audit" },
     { "u", "update" },
-    { "U", "update all" },
     { "<Space>", "select" },
-    { "C", "check" },
+    { "U", "update all" },
     { "m", "model" },
-    { "q", "close" },
-    { "?", "keys" },
+    { "C", "check" },
   }
 end
 
@@ -544,7 +546,7 @@ function M.quarantine(name)
 end
 
 ---@param name string
-local function release(name)
+function M.release(name)
   local data = store.read()
   local entry = data.pinned[name] or data.quarantined[name]
   if not entry then
@@ -571,10 +573,10 @@ local function release(name)
 end
 
 local HELP = {
-  { "<CR>", "open the audit's thread, live or finished" },
+  { "<CR>", "open the audit, live or finished" },
   { "<Tab>", "unfold the verdict here" },
   { "a", "audit: the update if there is one, else the whole package" },
-  { "s", "audit the version you have installed" },
+  { "s", "audit the installed version" },
   { "A", "audit every update that has no verdict" },
   { "u", "update to the audited commit" },
   { "U", "update everything" },
@@ -673,7 +675,7 @@ local function keymaps()
       function()
         local row = current()
         if row then
-          release(row.name)
+          M.release(row.name)
         end
       end,
       "Release",
