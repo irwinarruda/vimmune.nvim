@@ -24,7 +24,7 @@ function M.colors()
     VimmuneWarn = "DiagnosticWarn",
     VimmuneInfo = "DiagnosticInfo",
     VimmuneThinking = "Comment",
-    VimmuneGutter = "WinSeparator",
+    VimmuneGutter = "NonText",
     VimmuneTool = "Function",
     VimmuneDetail = "Directory",
     VimmuneYou = "Statement",
