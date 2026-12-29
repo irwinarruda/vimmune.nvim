@@ -293,29 +293,54 @@ end
 
 -- Guard ---------------------------------------------------------------------
 
--- lazy's install checks out the newest commit of whatever it is given, also of
--- a plugin that is already there and only misses its build. That is an update,
--- so it is not an install's to do.
----@param names? string[] all that miss something, when left out
----@return LazyPlugin[] installs, string[] updates
-local function installs(names)
-  lazy.refresh()
-  local ret, updates = {}, {}
-  for name, plugin in pairs(require("lazy.core.config").plugins) do
-    if not names and (not plugin._.installed or plugin._.build) or names and vim.tbl_contains(names, name) then
-      if lazy.updates[name] or lazy.moved[name] then
-        updates[#updates + 1] = name
-      else
-        ret[#ret + 1] = plugin
-      end
-    end
-  end
-  return ret, updates
-end
-
 ---@param event "LazySyncPre"|"LazySync"
 local function announce(event)
   api.nvim_exec_autocmds("User", { pattern = event, modeline = false })
+end
+
+-- Forgets the updates that wait for their audits
+local function drop()
+  if waiting and waiting.sync then
+    announce("LazySync") -- it already cleaned and installed
+  end
+  waiting = nil
+end
+
+-- lazy's install checks out the newest commit of whatever it is given, also of
+-- a plugin that is already there and only misses its build. That would be an
+-- update, so those are pinned meanwhile: lazy builds them where they are.
+---@param names? string[] everything that misses something, when left out
+---@param opts table
+---@param cb fun(updates: string[]) the ones that have an update to ask about
+local function install(names, opts, cb)
+  lazy.refresh()
+  local plugins, updates, pins = {}, {}, {}
+  for name, plugin in pairs(require("lazy.core.config").plugins) do
+    if not names or vim.tbl_contains(names, name) then
+      local pending = lazy.updates[name] or lazy.moved[name]
+      if pending then
+        updates[#updates + 1] = name
+      end
+      if not plugin._.installed or plugin._.build or names and not pending then
+        plugins[#plugins + 1] = plugin
+        if pending then
+          pins[#pins + 1] = { plugin = plugin, was = rawget(plugin, "pin") }
+          plugin.pin = true
+        end
+      end
+    end
+  end
+  if names and #plugins == 0 then
+    return cb(updates)
+  end
+  require("lazy.manage").install(vim.tbl_extend("force", opts, { plugins = plugins })):wait(vim.schedule_wrap(function()
+    for _, pin in ipairs(pins) do
+      pin.plugin.pin = pin.was
+    end
+    lazy.refresh()
+    cb(updates)
+    status.changed()
+  end))
 end
 
 -- What an update also does besides updating: a plugin with a new url is a first
@@ -325,37 +350,42 @@ end
 ---@param fn fun()
 local function before(kind, names, fn)
   local Manage = require("lazy.manage")
+  local function rest()
+    if kind ~= "sync" then
+      return fn()
+    end
+    Manage.clean({ show = false }):wait(vim.schedule_wrap(function()
+      install(nil, { show = false }, fn)
+    end))
+  end
+  if kind == "sync" then
+    announce("LazySyncPre") -- as lazy's own sync does
+  end
   local moved = vim.tbl_filter(function(plugin)
     return not names or vim.tbl_contains(names, plugin.name)
   end, vim.tbl_values(lazy.moved))
-  if #moved > 0 then
-    lazy.moved = {}
-    return Manage.update({ plugins = moved, show = false }):wait(vim.schedule_wrap(function()
-      lazy.refresh()
-      local there, gone = {}, {}
-      for _, plugin in ipairs(moved) do
-        table.insert(lazy.installed[plugin.name] and there or gone, plugin.name)
-      end
-      if #there > 0 then
-        vim.notify(
-          ("vimmune: installed %s from a new url, not audited. Press s on it in vimmune to audit it."):format(table.concat(there, ", ")),
-          vim.log.levels.WARN
-        )
-      end
-      if #gone > 0 then
-        vim.notify(
-          ("vimmune: could not clone %s from its new url, and lazy already deleted the old copy."):format(table.concat(gone, ", ")),
-          vim.log.levels.ERROR
-        )
-      end
-      before(kind, names, fn)
-    end))
-  elseif kind ~= "sync" then
-    return fn()
+  if #moved == 0 then
+    return rest()
   end
-  announce("LazySyncPre") -- as lazy's own sync does
-  Manage.clean({ show = false }):wait(vim.schedule_wrap(function()
-    Manage.install({ show = false, plugins = (installs()) }):wait(vim.schedule_wrap(fn))
+  Manage.update({ plugins = moved, show = false }):wait(vim.schedule_wrap(function()
+    lazy.refresh()
+    local there, gone = {}, {}
+    for _, plugin in ipairs(moved) do
+      table.insert(lazy.installed[plugin.name] and there or gone, plugin.name)
+    end
+    if #there > 0 then
+      vim.notify(
+        ("vimmune: installed %s from a new url, not audited. Press s on it in vimmune to audit it."):format(table.concat(there, ", ")),
+        vim.log.levels.WARN
+      )
+    end
+    if #gone > 0 then
+      vim.notify(
+        ("vimmune: could not clone %s from its new url, and lazy already deleted the old copy."):format(table.concat(gone, ", ")),
+        vim.log.levels.ERROR
+      )
+    end
+    rest()
   end))
 end
 
@@ -405,7 +435,7 @@ end
 -- update has its verdict; asks first when some don't.
 ---@param kind "update"|"sync"
 ---@param names? string[] only these plugins
----@param opts? table lazy's own options, to hand the command back to it
+---@param opts? table lazy's own options
 ---@param fetched? boolean
 function M.request(kind, names, opts, fetched)
   lazy.refresh() -- your specs, or another Neovim, may have moved things
@@ -420,7 +450,7 @@ function M.request(kind, names, opts, fetched)
     end)
   end
 
-  local function install(list)
+  local function go(list)
     before(kind, names, function()
       review.install(list, nil, function()
         if kind == "sync" then
@@ -443,7 +473,7 @@ function M.request(kind, names, opts, fetched)
         failed > 0 and vim.log.levels.WARN or vim.log.levels.INFO
       )
     end
-    return install(split.go)
+    return go(split.go)
   end
 
   -- the first answer decides what is asked about; verdicts that land while the
@@ -500,7 +530,7 @@ function M.request(kind, names, opts, fetched)
         key = "s",
         label = missing > 0 and ("Update the %d that passed now"):format(#split.go) or ("Update the %d that passed"):format(#split.go),
         run = function()
-          install(split.go)
+          go(split.go)
         end,
       }
     end
@@ -509,7 +539,7 @@ function M.request(kind, names, opts, fetched)
         key = "c",
         label = "Do not update when the audits end",
         run = function()
-          waiting = nil
+          drop()
           redraw()
         end,
       }
@@ -525,14 +555,23 @@ function M.request(kind, names, opts, fetched)
         label = ("Update %d now, %d not audited"):format(#split.go + missing, missing),
         hl = "VimmuneWarn",
         run = function()
-          waiting = nil
-          -- a block that is only in the history has no pin for lazy to obey
-          for _, name in ipairs(split.held) do
-            lazy.pin(lazy.get(name))
-          end
+          drop()
           -- lazy opens its window for this, under ours
           require("vimmune.ui").close()
-          original[kind](opts or (names and { plugins = vim.tbl_map(lazy.get, names) }))
+          before(kind, names, function()
+            -- what is blocked is never handed to lazy: a pin can be gone from
+            -- vimmune.json, or sit on a plugin object that lazy has replaced
+            lazy.refresh()
+            split = M.split(names)
+            local list = vim.list_extend(vim.list_extend(split.go, split.todo), split.busy)
+            require("lazy.manage")
+              .update({ plugins = vim.tbl_map(lazy.get, list), show = opts and opts.show })
+              :wait(vim.schedule_wrap(function()
+                if kind == "sync" then
+                  announce("LazySync")
+                end
+              end))
+          end)
         end,
       } or nil,
     }
@@ -577,7 +616,7 @@ function M.setup()
     add_button(cfg().lazy_key)
   end
   local commands = require("lazy.view.commands").commands
-  for _, kind in ipairs({ "update", "sync", "install" }) do
+  for _, kind in ipairs({ "update", "sync", "install", "check" }) do
     original[kind] = original[kind] or commands[kind]
   end
   local group = api.nvim_create_augroup("vimmune_guard", { clear = true })
@@ -614,15 +653,22 @@ function M.setup()
     end)
   end
   wrap("install", function(opts, names)
-    local plugins, updates = installs(names)
-    if #plugins > 0 or not names then
-      original.install(vim.tbl_extend("force", opts, { plugins = plugins }))
-    end
-    if names and #updates > 0 then
-      if opts.show ~= false then
-        require("lazy.view").show("update")
+    install(names, opts, function(updates)
+      if names and #updates > 0 then
+        if opts.show ~= false then
+          require("lazy.view").show("update")
+        end
+        M.request("update", updates, opts)
       end
-      M.request("update", updates)
+    end)
+  end)
+  -- two checks at once trip over git's locks
+  wrap("check", function(opts)
+    if not fetching then
+      return original.check(opts)
+    end
+    fetching[#fetching + 1] = function()
+      original.check(opts)
     end
   end)
 

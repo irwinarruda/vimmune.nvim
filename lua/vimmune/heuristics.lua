@@ -233,7 +233,7 @@ end
 
 function M.is_build(path)
   local name = basename(path)
-  return BUILD_NAMES[name] or path:match("^build/init%.lua$") or name:match("%.rockspec$") ~= nil or (path:match("^scripts?/") and name:match("%.sh$"))
+  return BUILD_NAMES[name] or path == "build/init.lua" or path == "lazy.lua" or name:match("%.rockspec$") ~= nil or (path:match("^scripts?/") and name:match("%.sh$"))
 end
 
 local MAX_PER_RULE_FILE = 3
@@ -290,6 +290,7 @@ local function scan_line(signals, seen, file, lnum, line, code)
 end
 
 local ORDER = { high = 1, medium = 2, low = 3 }
+local PER_RULE = 5
 
 -- A name as text. git allows line breaks in file names, which would let one
 -- write its own lines into the prompt.
@@ -302,7 +303,8 @@ function M.printable(name)
 end
 
 -- Adds the names that are a sign of their own, makes every hit safe to print,
--- and puts the worst first: whoever shows only some never drops what matters
+-- and puts the worst first, but only a few of each rule: whoever shows some of
+-- them never drops what matters, for 30 screenshots that are binary files
 ---@param signals vimmune.Signal[]
 ---@param names string[] every file that was looked at
 function M.finish(signals, names)
@@ -311,15 +313,13 @@ function M.finish(signals, names)
       signals[#signals + 1] = { rule = "name", severity = "high", label = "line break or control character in a file name", file = name }
     end
   end
-  local at = {}
+  local at, count = {}, {}
   for i, s in ipairs(signals) do
-    at[s] = i
+    count[s.rule] = (count[s.rule] or 0) + 1
+    at[s] = (count[s.rule] > PER_RULE and 1e8 or 0) + ORDER[s.severity] * 1e7 + i
     s.file, s.label = M.printable(s.file), M.printable(s.label)
   end
   table.sort(signals, function(a, b)
-    if a.severity ~= b.severity then
-      return ORDER[a.severity] < ORDER[b.severity]
-    end
     return at[a] < at[b]
   end)
 end
@@ -353,7 +353,7 @@ local BATCH = 2000
 function M.scan_diff(diff, signals, breathe)
   signals = signals or {}
   local seen, count = {}, 0
-  local file, lnum, code = nil, 0, false
+  local file, lnum, code, link = nil, 0, false, false
   local old, new = 0, 0 -- lines left in this hunk
   for line in (diff .. "\n"):gmatch("(.-)\n") do
     count = count + 1
@@ -375,8 +375,15 @@ function M.scan_diff(diff, signals, breathe)
     elseif line:sub(1, 2) == "@@" then
       local o, start, n = line:match("^@@ %-%d+,?(%d*) %+(%d+),?(%d*) @@")
       old, lnum, new = tonumber(o) or 1, tonumber(start) or 0, tonumber(n) or 1
+    elseif line:sub(1, 11) == "diff --git " then
+      link = false
+    elseif line == "new file mode 120000" then
+      link = true
     elseif line:sub(1, 4) == "+++ " then
       file = header_name(line:sub(5))
+      if link and file then
+        signals[#signals + 1] = { rule = "link", severity = "medium", label = "link to another path", file = file }
+      end
       code = file ~= nil and M.is_code(file)
     elseif line:match("^Binary files .* differ$") then
       local name = line:match(' and ("b/.*") differ$') or line:match(" and (b/.*) differ$")

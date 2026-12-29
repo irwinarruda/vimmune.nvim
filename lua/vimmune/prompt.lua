@@ -85,26 +85,37 @@ local function file_summary(files)
   return code, other, binary
 end
 
+-- What lazy runs after it installs these files
 ---@param plugin LazyPlugin
----@param dir string the files lazy will build
+---@param dir string
 local function build_value(plugin, dir)
   local b = plugin.build
-  if b == nil then
+  local out = "none"
+  if type(b) == "function" then
+    out = "a Lua function in the user's config"
+  elseif type(b) == "table" then
+    out = table.concat(vim.tbl_map(tostring, b), ", ")
+  elseif b then
+    out = tostring(b)
+  elseif b == nil then
     -- without one in the spec, lazy runs the plugin's own
-    for _, file in ipairs({ "build.lua", "build/init.lua" }) do
+    for _, file in ipairs({ "build/init.lua", "build.lua" }) do
       if vim.uv.fs_stat(dir .. "/" .. file) then
-        return ("`%s`, which lazy runs by itself"):format(file)
+        out = ("`%s`, which lazy runs by itself"):format(file)
       end
     end
-    return "none"
-  elseif b == false then
-    return "none"
-  elseif type(b) == "function" then
-    return "a Lua function in the user's config"
-  elseif type(b) == "table" then
-    return table.concat(vim.tbl_map(tostring, b), ", ")
   end
-  return tostring(b)
+  if b ~= false then
+    if vim.uv.fs_stat(dir .. "/lazy.lua") then
+      out = out .. ". The plugin's own `lazy.lua` can set or change this step, so read it"
+    end
+    for name in vim.fs.dir(dir) do
+      if name:match("%.rockspec$") then
+        out = out .. (". `%s` can make lazy run luarocks, which downloads packages you can't see here"):format(require("vimmune.heuristics").printable(name))
+      end
+    end
+  end
+  return out
 end
 
 ---@param u vimmune.Update
