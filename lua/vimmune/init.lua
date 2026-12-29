@@ -48,8 +48,8 @@ end
 function M.audit(names)
   ensure()
   require("vimmune.ui").hub({ tab = "plugins" })
-  require("vimmune.ui.hub").check(function()
-    local guard = require("vimmune.guard")
+  local guard = require("vimmune.guard")
+  guard.fetch(nil, function()
     local todo = guard.split(names).todo
     require("vimmune.review").start(todo, "update")
     if require("vimmune.config").options.auto_update then

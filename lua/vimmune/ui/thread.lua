@@ -159,9 +159,10 @@ local function state_chunks(thread)
   local icons = cfg().ui.icons
   local v = thread.verdict
   if thread:active() then
-    local text = thread.status == "queued" and "Waiting for its turn" or thread.phase or "Answering"
-    local chunks = { { " " .. (thread.status == "queued" and icons.open or spin()) .. " ", "VimmuneInfo" }, { text } }
-    if thread.status ~= "queued" then
+    local queued = thread.status == "queued"
+    local text = queued and "Waiting for its turn" or thread.phase or "Answering"
+    local chunks = { { " " .. (queued and icons.wait or spin()) .. " ", queued and "VimmuneDim" or "VimmuneInfo" }, { text } }
+    if not queued then
       chunks[#chunks + 1] = { " · " .. D.duration(vim.uv.now() - (thread.turn_started or thread.started)), "VimmuneDim" }
     end
     return chunks

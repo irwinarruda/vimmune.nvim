@@ -108,7 +108,8 @@ The reviewer runs on a CLI you are already logged into:
 vimmune never asks for a login of its own. The provider layer follows the
 design of [T3 Code](https://github.com/pingdotgg/t3code): each provider is an
 adapter with the same small contract that turns its CLI's stream into one set
-of events. Adding a provider means adding one adapter.
+of events. Adding a provider means an adapter, its place in the registry
+(`provider/init.lua`) and its defaults in the config.
 
 The reviewer reads code that may be hostile, so each session is locked down:
 
@@ -148,8 +149,7 @@ Requires Neovim 0.10+, lazy.nvim, git, a Nerd Font for the shields, and
 {
   "irwinarruda/vimmune.nvim",
   import = "vimmune.spec", -- lets lazy enforce pins and quarantines
-  event = "VeryLazy",
-  cmd = "Vimmune",
+  lazy = false, -- in place before anything can update, e.g. on VimEnter
   opts = {},
 }
 ```
@@ -241,8 +241,11 @@ verdict, for statuslines and the like.
 - Audits use your CLI's quota, and with `auto_audit` they start when `:Lazy`
   shows pending updates. A commit is only audited once.
 - Only updates wait. First installs (a plugin whose `url` you change is one
-  too) and `:Lazy restore` go through without an audit, and so do headless runs (`nvim --headless "+Lazy! update"`), which
-  cannot answer a question; blocks already in `vimmune.json` still hold there.
+  too) and `:Lazy restore` go through without an audit, and so do headless
+  runs (`nvim --headless "+Lazy! update"`), which cannot answer a question;
+  blocks already in `vimmune.json` still hold there.
+- `require("lazy").update({ wait = true })` returns before the updates are in:
+  it can't wait for your answer.
 - `agy` keeps every conversation in its own history, and always lets its
   reviewer read the temp folder.
 - The build step of an approved update (`build = "make"`, `:TSUpdate`...) runs

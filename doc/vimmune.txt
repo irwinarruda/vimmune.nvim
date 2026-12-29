@@ -35,8 +35,7 @@ Requires Neovim 0.10+, lazy.nvim, git, a Nerd Font for the shields, and
   {
     "irwinarruda/vimmune.nvim",
     import = "vimmune.spec",
-    event = "VeryLazy",
-    cmd = "Vimmune",
+    lazy = false,
     opts = {},
   }
 <
@@ -44,6 +43,9 @@ Requires Neovim 0.10+, lazy.nvim, git, a Nerd Font for the shields, and
 on every spec load: `pin = true` for blocked updates and `enabled = false`
 for quarantined packages. Without it vimmune still blocks updates in the
 running session, but lazy will not enforce them after a restart.
+
+`lazy = false` puts vimmune in place before anything can update, such as an
+autocommand on |VimEnter|.
 
 Run `:checkhealth vimmune` to verify the setup and the providers.
 
@@ -55,11 +57,13 @@ shield by a plugin's name, and the words at the end of its line, say where it
 stands: queued, auditing, passed, blocked, failed, or released by you.
 
 Update (U, u), Sync (S) and `:Lazy update` look locked while an audit is
-missing. Pressed anyway, they ask:
+missing. Pressed anyway, they ask (and so does `i` on a plugin that is already
+installed, since lazy would update it):
 
   a   update what passes when the audits end
   s   update what passed already
   c   (when an update is waiting) do not update when the audits end
+  m   (when the reviewer is not installed) pick another one
   !   update without the audit
   q   cancel
 
@@ -119,7 +123,9 @@ thought and answered.
 :Vimmune audit [plugin]   Fetch, then audit pending updates: all of them, or
                           the plugins named.
 :Vimmune scan {plugin}    Audit a whole installed package. If it is
-                          malicious it is quarantined and uninstalled.
+                          malicious it is quarantined and uninstalled, unless
+                          `auto_uninstall` is off. Name several and they are
+                          only marked: press `X` on each to uninstall it.
 :Vimmune history          Past audits.
 :Vimmune release {plugin} Undo a block or a quarantine.
 :Vimmune model            Pick the model for the next audits
@@ -215,8 +221,10 @@ verdict.
 - Audits use your CLI's quota, and with `auto_audit` they start when |:Lazy|
   shows pending updates. A commit is only audited once.
 - Only updates wait. First installs (also a plugin whose `url` you change),
-  `:Lazy restore` and headless runs go through without an audit; blocks already in the security file still hold in
-  headless updates.
+  `:Lazy restore` and headless runs go through without an audit; blocks
+  already in the security file still hold in headless updates.
+- `require("lazy").update({ wait = true })` returns before the updates are in:
+  it can't wait for your answer.
 - agy keeps every conversation in its own history.
 - The build step of an approved update runs as part of the update.
 - Uninstalling or going back does not unload code that already ran: restart

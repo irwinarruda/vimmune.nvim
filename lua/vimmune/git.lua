@@ -8,7 +8,12 @@
 -- diff into "binary files differ" or write other bytes than lazy will.
 local M = {}
 
-local ENV = { GIT_TERMINAL_PROMPT = "0", GIT_CONFIG_NOSYSTEM = "1" }
+local ENV = {
+  GIT_CONFIG_NOSYSTEM = "1",
+  -- nobody is there to type a password
+  GIT_TERMINAL_PROMPT = "0",
+  GIT_SSH_COMMAND = vim.env.GIT_SSH_COMMAND or "ssh -oBatchMode=yes",
+}
 local EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 -- Runs fn with the functions below available to it. Calls cb once, with fn's
@@ -49,7 +54,10 @@ end
 local function try(dir, args, env)
   local cmd = vim.list_extend({ "git", "-C", dir, "-c", "core.quotepath=off", "--no-pager" }, args)
   local res = coroutine.yield(function(resume)
-    vim.system(cmd, { env = vim.tbl_extend("force", ENV, env or {}) }, resume)
+    -- named outright, because Neovim may have been started with a GIT_DIR of
+    -- its own, as dotfiles in a bare repository are
+    local repo = { GIT_DIR = dir .. "/.git", GIT_WORK_TREE = dir }
+    vim.system(cmd, { env = vim.tbl_extend("force", ENV, repo, env or {}) }, resume)
   end)
   return res.code == 0, res.stdout or "", res.stderr or ""
 end
@@ -77,7 +85,7 @@ end
 ---@return vimmune.Commit[]
 function M.commits(dir, from, to)
   local ret = {}
-  for line in run(dir, { "log", "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%cs%x1f%s", from .. ".." .. to }):gmatch("[^\n]+") do
+  for line in run(dir, { "log", "--no-show-signature", "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%cs%x1f%s", from .. ".." .. to }):gmatch("[^\n]+") do
     local f = vim.split(line, "\31", { plain = true })
     ret[#ret + 1] = { hash = f[1], short = f[2], author = f[3], email = f[4], date = f[5], subject = f[6] or "" }
   end
@@ -95,22 +103,15 @@ end
 ---@field adds? integer nil for binary files
 ---@field dels? integer
 
--- `git diff --numstat -z`: "adds<tab>dels<tab>path", or an empty path and then
--- the old and the new one for a rename
+-- `git diff --numstat -z`: "adds<tab>dels<tab>path"
 ---@param out string
 ---@param prefix string
 ---@return vimmune.FileStat[]
 function M.parse_numstat(out, prefix)
-  local ret, fields, i = {}, vim.split(out, "\0", { plain = true }), 1
-  while fields[i] and fields[i] ~= "" do
-    local a, d, path = fields[i]:match("^(%S+)\t(%S+)\t(.*)$")
-    if path == "" then
-      path, i = fields[i + 2], i + 2
-    end
-    ret[#ret + 1] = { path = prefix .. path, adds = tonumber(a), dels = tonumber(d) }
-    i = i + 1
-  end
-  return ret
+  return vim.tbl_map(function(field)
+    local a, d, path = field:match("^(%S+)\t(%S+)\t(.*)$")
+    return { path = prefix .. path, adds = tonumber(a), dels = tonumber(d) }
+  end, split0(out))
 end
 
 -- The submodules of a commit: path -> commit
@@ -150,20 +151,22 @@ function M.change(dir, from, to, dest, scratch, prefix, into)
   vim.fn.mkdir(dest, "p")
   local index = scratch .. "/index"
   os.remove(index)
+  local env = { GIT_DIR = dir .. "/.git", GIT_WORK_TREE = empty, GIT_INDEX_FILE = index }
 
-  -- first, because it downloads the files lazy's partial clones left out
-  local env = { GIT_DIR = dir .. "/.git", GIT_WORK_TREE = dest, GIT_INDEX_FILE = index }
-  run(dest, { "read-tree", to }, env)
-  run(dest, { "-c", "core.symlinks=false", "checkout-index", "-a", "-f" }, env)
-  os.remove(index)
-
-  env.GIT_WORK_TREE = empty
+  -- A renamed file comes in full: moving one into plugin/ is what makes it run.
+  -- The diff goes first, because lazy's clones lack the new files and it
+  -- downloads them in one go, where the snapshot would fetch them one by one.
   local function diff(...)
-    local args = { "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "-M", ... }
+    local args = { "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-renames", ... }
     return run(empty, vim.list_extend(args, { from, to }), env)
   end
   into.diff = into.diff .. diff("--unified=6", "--src-prefix=a/" .. prefix, "--dst-prefix=b/" .. prefix)
   vim.list_extend(into.files, M.parse_numstat(diff("--numstat", "-z"), prefix))
+
+  env.GIT_WORK_TREE = dest
+  run(dest, { "read-tree", to }, env)
+  run(dest, { "-c", "core.symlinks=false", "checkout-index", "-a", "-f" }, env)
+  os.remove(index)
 
   local before = submodules(dir, from)
   for path, commit in vim.spairs(submodules(dir, to)) do

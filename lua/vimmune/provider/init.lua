@@ -1,14 +1,13 @@
 -- Provider service, modeled on T3 Code's provider layer: each provider is an
 -- adapter with the same small contract, every adapter translates its native
 -- stream into one set of canonical events, and the rest of vimmune (thread,
--- UI, review) only ever sees those events. Adding a provider means adding an
--- adapter to the registry below.
+-- UI, review) only ever sees those events. Adding a provider means an adapter,
+-- its place in `adapters` and ORDER below, and its defaults in vimmune.config.
 --
 -- Adapter contract:
 --   provider        string id ("claude", "codex", "agy")
 --   label           display name
 --   icon, hl        one-cell glyph and its highlight group
---   login           the command that signs its CLI in
 --   health(opts, cb)                    cb(vimmune.Health)
 --   models(opts, cb)                    cb(vimmune.Model[]?, err?), live from the CLI
 --   start_session(input, emit)          -> vimmune.Session | nil, err

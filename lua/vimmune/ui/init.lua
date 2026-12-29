@@ -35,8 +35,6 @@ local function cfg()
   return require("vimmune.config").options.ui
 end
 
-M.colors = D.colors
-
 function M.visible()
   return S.win ~= nil and api.nvim_win_is_valid(S.win)
 end
@@ -254,10 +252,6 @@ function M.close()
     api.nvim_win_close(S.win, true)
   end
   S.win = nil
-end
-
-function M.state()
-  return S
 end
 
 -- Shared by both pages ------------------------------------------------------

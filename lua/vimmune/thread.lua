@@ -63,6 +63,7 @@ function Thread.new(kind, name, provider)
     items = {},
     by_id = {},
     usage = { output = 0 },
+    spent = { output = 0, cost = 0 }, -- by the sessions before this one
     time = os.time(),
     started = uv.now(),
     listeners = {},
@@ -226,12 +227,12 @@ function Thread:apply(ev)
     end
   elseif t == "thread.token-usage.updated" then
     self.usage.context = ev.usage.context or self.usage.context
-    self.usage.output = ev.usage.output or self.usage.output
+    self.usage.output = ev.usage.output and self.spent.output + ev.usage.output or self.usage.output
   elseif t == "turn.completed" then
     local turn = self.turn
     self.turn = nil
     self.status = "idle"
-    self.cost = ev.cost or self.cost
+    self.cost = ev.cost and self.spent.cost + ev.cost or self.cost
     for _, item in ipairs(self.items) do
       if item.status == "running" and item.kind ~= "notice" then
         item.status = ev.state == "completed" and "completed" or "failed"

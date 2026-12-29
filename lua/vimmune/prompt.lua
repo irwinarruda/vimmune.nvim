@@ -85,9 +85,19 @@ local function file_summary(files)
   return code, other, binary
 end
 
-local function build_value(plugin)
+---@param plugin LazyPlugin
+---@param dir string the files lazy will build
+local function build_value(plugin, dir)
   local b = plugin.build
   if b == nil then
+    -- without one in the spec, lazy runs the plugin's own
+    for _, file in ipairs({ "build.lua", "build/init.lua" }) do
+      if vim.uv.fs_stat(dir .. "/" .. file) then
+        return ("`%s`, which lazy runs by itself"):format(file)
+      end
+    end
+    return "none"
+  elseif b == false then
     return "none"
   elseif type(b) == "function" then
     return "a Lua function in the user's config"
@@ -119,7 +129,7 @@ function M.update(u, ws, budget, fence, earlier)
     "## " .. u.name,
     "- Source: " .. tostring(p.url),
     ("- Installed %s → new %s%s"):format(short(u.from), short(u.to), u.branch and (" on " .. u.branch) or ""),
-    "- Build step: " .. build_value(p),
+    "- Build step: " .. build_value(p, base .. "/tree"),
   }
   if earlier then
     out[#out + 1] = ("- An earlier audit blocked %s: %s Check whether that problem is still there."):format(
@@ -196,7 +206,7 @@ function M.package(plugin, commit, inv, fence, reason)
     "",
     "## " .. name,
     ("- Source: %s"):format(tostring(plugin.url)),
-    ("- Build step: %s"):format(build_value(plugin)),
+    ("- Build step: %s"):format(build_value(plugin, plugin.dir)),
     ("- Files: %d tracked by git, %d on disk but untracked. Full list: `%s`"):format(#inv.tracked, #inv.untracked, inv.path),
   }
   if #inv.untracked > 0 then

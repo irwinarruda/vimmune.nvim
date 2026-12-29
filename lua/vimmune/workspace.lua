@@ -18,7 +18,7 @@ end
 function M.create(id, in_use)
   local root = M.root()
   vim.fn.mkdir(root, "p")
-  local dirs = vim.fn.glob(root .. "/*", false, true)
+  local dirs = vim.fn.glob(root .. "/*", true, true)
   table.sort(dirs)
   for i = 1, #dirs - KEEP + 1 do
     if not in_use[dirs[i]] then
@@ -65,7 +65,7 @@ function M.prepare_update(ws, u, cb)
       end
     end
     table.sort(names)
-    write(base .. "/files.txt", table.concat(names, "\n") .. "\n")
+    write(base .. "/files.txt", table.concat(vim.tbl_map(heuristics.printable, names), "\n") .. "\n")
 
     u.signals = {}
     if u.rewritten then
@@ -86,6 +86,16 @@ function M.prepare_update(ws, u, cb)
         u.signals[#u.signals + 1] = { rule = "build", severity = "medium", label = "build script changed", file = f.path }
       end
     end
+    heuristics.finish(
+      u.signals,
+      vim.tbl_map(function(f)
+        return f.path
+      end, u.files)
+    )
+    for _, f in ipairs(u.files) do
+      f.path = heuristics.printable(f.path)
+    end
+    u.missing = vim.tbl_map(heuristics.printable, u.missing)
   end, cb)
 end
 
@@ -112,6 +122,8 @@ function M.prepare_scan(ws, name, dir, cb)
       end
       heuristics.scan_file(dir, file, signals, seen, git.breathe)
     end
+    heuristics.finish(signals, vim.list_extend(vim.list_slice(tracked), untracked))
+    tracked, untracked = vim.tbl_map(heuristics.printable, tracked), vim.tbl_map(heuristics.printable, untracked)
     local lines = { "# tracked by git (" .. #tracked .. ")" }
     vim.list_extend(lines, tracked)
     lines[#lines + 1] = ""

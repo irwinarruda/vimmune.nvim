@@ -233,18 +233,14 @@ end
 
 function M.is_build(path)
   local name = basename(path)
-  return BUILD_NAMES[name] or name:match("%.rockspec$") ~= nil or (path:match("^scripts?/") and name:match("%.sh$"))
+  return BUILD_NAMES[name] or path:match("^build/init%.lua$") or name:match("%.rockspec$") ~= nil or (path:match("^scripts?/") and name:match("%.sh$"))
 end
 
 local MAX_PER_RULE_FILE = 3
-local MAX_TOTAL = 80
 
 ---@param signals vimmune.Signal[]
 ---@param seen table<string, integer>
 local function scan_line(signals, seen, file, lnum, line, code)
-  if #signals >= MAX_TOTAL then
-    return
-  end
   local lower = line:lower()
   for _, rule in ipairs(M.rules) do
     if (code or not rule.code) and (not rule.name or rule.name == basename(file)) then
@@ -291,6 +287,41 @@ local function scan_line(signals, seen, file, lnum, line, code)
       end
     end
   end
+end
+
+local ORDER = { high = 1, medium = 2, low = 3 }
+
+-- A name as text. git allows line breaks in file names, which would let one
+-- write its own lines into the prompt.
+---@param name string
+---@return string
+function M.printable(name)
+  return (name:gsub("%c", function(c)
+    return ("\\x%02x"):format(c:byte())
+  end))
+end
+
+-- Adds the names that are a sign of their own, makes every hit safe to print,
+-- and puts the worst first: whoever shows only some never drops what matters
+---@param signals vimmune.Signal[]
+---@param names string[] every file that was looked at
+function M.finish(signals, names)
+  for _, name in ipairs(names) do
+    if name:find("%c") then
+      signals[#signals + 1] = { rule = "name", severity = "high", label = "line break or control character in a file name", file = name }
+    end
+  end
+  local at = {}
+  for i, s in ipairs(signals) do
+    at[s] = i
+    s.file, s.label = M.printable(s.file), M.printable(s.label)
+  end
+  table.sort(signals, function(a, b)
+    if a.severity ~= b.severity then
+      return ORDER[a.severity] < ORDER[b.severity]
+    end
+    return at[a] < at[b]
+  end)
 end
 
 local ESCAPES = { t = "\t", n = "\n", r = "\r", a = "\a", b = "\b", f = "\f", v = "\v" }

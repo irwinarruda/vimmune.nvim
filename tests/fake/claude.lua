@@ -12,6 +12,8 @@ local args = table.concat(arg, "\31")
 out({ type = "system", subtype = "init", model = "claude-test-1", tools = { "Read" }, args = args })
 -- FAKE_DELAY (ms) leaves time to look at a running audit
 local delay = tonumber(vim.env.FAKE_DELAY)
+-- FAKE_FORGET: the first reply has no verdict, and the second takes its time
+local forget = vim.env.FAKE_FORGET
 local turn = 0
 for line in io.lines() do
   local msg = vim.json.decode(line)
@@ -50,6 +52,9 @@ for line in io.lines() do
     ev({ type = "content_block_stop", index = 1 })
     ev({ type = "message_delta", usage = { output_tokens = 40 } })
     out({ type = "user", message = { role = "user", content = { { type = "tool_result", tool_use_id = "toolu_" .. turn, content = "1\t+evil()" } } } })
+    if forget and turn == 2 then
+      vim.uv.sleep(3000)
+    end
     if delay then
       vim.uv.sleep(delay)
     end
@@ -58,6 +63,9 @@ for line in io.lines() do
       verdicts[#verdicts + 1] = { plugin = n, verdict = n:find("evil") and "block" or "approve", risk = n:find("evil") and "critical" or "none", summary = "checked " .. n, findings = {} }
     end
     local reply = "All read.\n\n```" .. (text:match("vimmune%-%x+") or "vimmune") .. "\n" .. vim.json.encode({ verdicts = verdicts }) .. "\n```\n"
+    if forget and turn == 1 then
+      reply = "All read.\n"
+    end
     local id2 = "msg_" .. turn .. "b"
     ev({ type = "message_start", message = { id = id2, usage = { input_tokens = 50, cache_read_input_tokens = 1000 } } })
     ev({ type = "content_block_start", index = 0, content_block = { type = "text", text = "" } })
