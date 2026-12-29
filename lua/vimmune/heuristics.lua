@@ -332,10 +332,12 @@ local ESCAPES = { t = "\t", n = "\n", r = "\r", a = "\a", b = "\b", f = "\f", v 
 local function header_name(text)
   local quoted = text:match('^"(.*)"\t?$')
   local name = quoted
-      and quoted:gsub("\\(%d%d%d)", function(oct)
+      -- an escaped backslash becomes octal too, so that what follows it is not
+      -- taken for an escape
+      and quoted:gsub("\\([^%d])", function(c)
+        return c == "\\" and "\\134" or ESCAPES[c] or c
+      end):gsub("\\(%d%d%d)", function(oct)
         return string.char(tonumber(oct, 8))
-      end):gsub("\\(.)", function(c)
-        return ESCAPES[c] or c
       end)
     or text:gsub("\t$", "")
   return name:match("^[ab]/(.+)$")

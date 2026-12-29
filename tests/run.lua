@@ -162,6 +162,11 @@ test("odd names in numstat", function()
     { path = "sub/bin" },
   })
   eq(require("vimmune.heuristics").is_build("dir/") or false, false)
+  for header, name in pairs({ ['"b/a\\\\888.sh"'] = "a\\888.sh", ['"b/\\303\\251\\t.sh"'] = "é\\x09.sh" }) do
+    local hits = require("vimmune.heuristics").scan_diff("+++ " .. header .. "\n@@ -0,0 +1 @@\n+crontab -e\n")
+    require("vimmune.heuristics").finish(hits, {})
+    eq(hits[1].file, name)
+  end
 end)
 
 -- Local repositories, as an attacker would write them
@@ -614,6 +619,14 @@ test("history keeps verdicts by commit and reopens threads", function()
   eq(history.find("alpha", "bbb", "zzz"), nil, "an update's verdict covers only its own step")
   eq(history.find("alpha", "bbb").summary, "ok", "the installed commit was reached through it")
   eq(history.find("alpha", "aaa"), nil)
+  -- a package is read from disk, edits and all
+  thread.kind, thread.id = "package", thread.id .. "p"
+  for verdict, holds in pairs({ approve = false, block = true }) do
+    thread.verdict.verdict = verdict
+    history.record(thread)
+    eq(history.find("alpha", "bbb", "zzz") ~= nil, holds, "a package verdict of " .. verdict)
+  end
+  thread.verdict.verdict, thread.kind, thread.id = "approve", "update", thread.id:sub(1, -2)
   local again = require("vimmune.review").open(thread.id)
   eq({ again.name, again.items[1].text, again.verdict.verdict }, { "alpha", "All read.", "approve" })
   eq(again:active(), false)

@@ -416,7 +416,8 @@ local function keymaps()
     maps[tostring(i)] = {
       function()
         local at = S.top + i - 1
-        if S.rows[at] then
+        local _, height = layout()
+        if i <= height - 2 and S.rows[at] then
           S.index = at
           choose()
         end

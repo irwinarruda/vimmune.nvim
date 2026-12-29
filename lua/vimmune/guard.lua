@@ -286,8 +286,10 @@ local function attach()
     end,
   })
   lazy.refresh()
-  audit_pending()
   look()
+  if not fetching then -- else once it knows what is really new
+    audit_pending()
+  end
   redraw()
 end
 
@@ -633,11 +635,11 @@ function M.setup()
     return
   end
   -- scripts can't answer a question, so they get lazy's own command; pins still
-  -- hold there through vimmune.spec
+  -- hold there through vimmune.spec. Another setup() can turn the guard off.
   local function wrap(kind, fn)
     if commands[kind] == original[kind] then
       commands[kind] = function(opts)
-        if #api.nvim_list_uis() == 0 then
+        if not cfg().guard or #api.nvim_list_uis() == 0 then
           return original[kind](opts)
         end
         fn(opts or {}, names_of(opts and opts.plugins))
