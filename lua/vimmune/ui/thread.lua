@@ -65,10 +65,10 @@ local function gutter_lines(L, item, text, width, hl, limit)
   local first = 1
   if limit and #lines > limit then
     first = #lines - limit + 1
-    L:add({ { "    ┊ … " .. (first - 1) .. " earlier lines", "VimmuneDim" } }, { key = item.id, item = item })
+    L:add({ { "    ┊ … " .. (first - 1) .. " earlier lines", "VimmuneDim" } }, { key = item.key, item = item })
   end
   for i = first, #lines do
-    L:add({ { "    │ ", "VimmuneGutter" }, { lines[i], hl } }, { key = item.id, item = item })
+    L:add({ { "    │ ", "VimmuneGutter" }, { lines[i], hl } }, { key = item.key, item = item })
   end
 end
 
@@ -79,7 +79,7 @@ local function item_lines(L, thread, item, width)
 
   if item.kind == "request" then
     L:blank()
-    L:add({ { " " .. arrow, "VimmuneDim" }, { "You", "VimmuneYou" }, { "  " .. item.title } }, { key = item.id, item = item })
+    L:add({ { " " .. arrow, "VimmuneDim" }, { "You", "VimmuneYou" }, { "  " .. item.title } }, { key = item.key, item = item })
     if open then
       gutter_lines(L, item, item.text, width, "VimmuneDim", 400)
     end
@@ -98,7 +98,7 @@ local function item_lines(L, thread, item, width)
       first = first:gsub("%*%*", "")
       chunks[#chunks + 1] = { "  " .. first:sub(1, math.max(0, width - 30)), "VimmuneDim" }
     end
-    L:add(chunks, { key = item.id, item = item })
+    L:add(chunks, { key = item.key, item = item })
     if open and #item.text > 0 then
       -- thinking is plain text here; drop the bold markers of its headings
       local text = item.text:gsub("%*%*", "")
@@ -118,20 +118,20 @@ local function item_lines(L, thread, item, width)
       { icon .. " ", hl },
       { item.title or "Tool", "VimmuneTool" },
       { "  " .. (relpath(thread, item.detail) or ""), "VimmuneDetail" },
-    }, { key = item.id, item = item })
+    }, { key = item.key, item = item })
     L:align_right(l, { { elapsed, "VimmuneDim" }, { " ", nil } })
     if open then
       local out = item.output or ""
       if out == "" then
-        L:add({ { "    │ ", "VimmuneGutter" }, { "(no output)", "VimmuneDim" } }, { key = item.id, item = item })
+        L:add({ { "    │ ", "VimmuneGutter" }, { "(no output)", "VimmuneDim" } }, { key = item.key, item = item })
       else
         local lines = vim.split(out, "\n", { plain = true })
         for i, line in ipairs(lines) do
           if i > 40 then
-            L:add({ { "    ┊ … " .. (#lines - 40) .. " more lines", "VimmuneDim" } }, { key = item.id, item = item })
+            L:add({ { "    ┊ … " .. (#lines - 40) .. " more lines", "VimmuneDim" } }, { key = item.key, item = item })
             break
           end
-          L:add({ { "    │ ", "VimmuneGutter" }, { line:sub(1, 240), "VimmuneDim" } }, { key = item.id, item = item })
+          L:add({ { "    │ ", "VimmuneGutter" }, { line:sub(1, 240), "VimmuneDim" } }, { key = item.key, item = item })
         end
       end
     end
@@ -141,14 +141,14 @@ local function item_lines(L, thread, item, width)
       return
     end
     L:blank()
-    L:markdown(text, "  ", { key = item.id, item = item }, item)
+    L:markdown(text, "  ", { key = item.key, item = item }, item)
     L:blank()
   elseif item.kind == "notice" then
     local icons = { ok = { "✓", "VimmuneOk" }, warn = { "!", "VimmuneWarn" }, error = { "✗", "VimmuneError" }, info = { "•", "VimmuneInfo" } }
     local icon = icons[item.level] or icons.info
     local lines = D.wrap(item.text, width - 6)
     for i, line in ipairs(lines) do
-      L:add({ { i == 1 and ("  " .. icon[1] .. " ") or "    ", icon[2] }, { line, icon[2] } }, { key = item.id, item = item })
+      L:add({ { i == 1 and ("  " .. icon[1] .. " ") or "    ", icon[2] }, { line, icon[2] } }, { key = item.key, item = item })
     end
   end
 end
@@ -466,7 +466,7 @@ local function keymaps()
 end
 
 function M.buf()
-  if not (S.buf and api.nvim_buf_is_valid(S.buf)) then
+  if not (S.buf and api.nvim_buf_is_loaded(S.buf)) then
     S.buf = D.buffer("vimmune", keymaps())
   end
   return S.buf

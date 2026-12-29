@@ -11,11 +11,17 @@
 -- Requiring a vimmune module here would make lazy load the plugin mid-parse,
 -- so the store is loaded by path instead.
 local dir = debug.getinfo(1, "S").source:sub(2):match("(.*[/\\])")
-local data = dofile(dir .. "store.lua").read()
+local data, err = dofile(dir .. "store.lua").read()
+if err then
+  vim.schedule(function()
+    vim.notify("vimmune: " .. err, vim.log.levels.ERROR)
+  end)
+end
 
 local specs = {}
 for name in pairs(data.pinned) do
-  specs[#specs + 1] = { name, pin = true, optional = true }
+  -- the mark tells this pin from one of yours
+  specs[#specs + 1] = { name, pin = true, optional = true, vimmune = true }
 end
 for name in pairs(data.quarantined) do
   specs[#specs + 1] = { name, enabled = false, optional = true }

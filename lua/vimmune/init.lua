@@ -47,7 +47,7 @@ end
 ---@param names? string[] only these plugins
 function M.audit(names)
   ensure()
-  require("vimmune.ui").hub()
+  require("vimmune.ui").hub({ tab = "plugins" })
   require("vimmune.ui.hub").check(function()
     local guard = require("vimmune.guard")
     local todo = guard.split(names).todo
@@ -68,7 +68,7 @@ function M.scan(names)
   if #threads == 0 then
     return vim.notify("vimmune: " .. table.concat(names, ", ") .. " is not an installed git plugin", vim.log.levels.ERROR)
   end
-  require("vimmune.ui").hub({ focus = threads[1].name })
+  require("vimmune.ui").hub({ tab = "plugins", focus = threads[1].name })
   if #threads == 1 then
     require("vimmune.ui").thread(threads[1])
   end

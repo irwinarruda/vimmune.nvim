@@ -18,18 +18,59 @@ local M = {}
 
 M.updates = {} ---@type table<string, vimmune.Update>
 M.installed = {} ---@type table<string, vimmune.Installed>
+M.moved = {} ---@type table<string, LazyPlugin> their spec has a new url, so lazy will clone them again
 local fresh = false
 
 -- Fetches (every plugin, or the ones given) with lazy's own check
 ---@param cb fun()
 ---@param plugins? LazyPlugin[]
 function M.check(cb, plugins)
+  M.refresh()
+  if next(M.moved) then
+    -- lazy can't fetch these before it has cloned them again
+    plugins = vim.tbl_filter(function(plugin)
+      return M.moved[plugin.name] == nil
+    end, plugins or vim.tbl_map(function(i)
+      return i.plugin
+    end, vim.tbl_values(M.installed)))
+  end
   require("lazy.manage").check({ show = false, plugins = plugins }):wait(function()
     vim.schedule(function()
       M.refresh()
       cb()
     end)
   end)
+end
+
+-- A pin of your own, under the one vimmune.spec may have added. lazy stacks the
+-- specs of a plugin as metatables.
+local function pinned_by_you(plugin)
+  local mt = getmetatable(plugin)
+  while mt and type(mt.__index) == "table" do
+    local spec = mt.__index
+    if rawget(spec, "pin") and not rawget(spec, "vimmune") then
+      return true
+    end
+    mt = getmetatable(spec)
+  end
+  return false
+end
+
+-- Specs may give a commit in short; everything here compares whole ones
+local function full_commit(dir, commit)
+  if #commit >= 40 then
+    return commit
+  end
+  local res = vim.system({ "git", "-C", dir, "rev-parse", "--verify", "--quiet", commit .. "^{commit}" }, { text = true }):wait()
+  return res.code == 0 and vim.trim(res.stdout) or commit
+end
+
+-- The commit a plugin is at right now
+---@param plugin LazyPlugin
+---@return string?
+function M.commit(plugin)
+  local info = require("lazy.manage.git").info(plugin.dir)
+  return info and info.commit
 end
 
 -- Reads what is installed and what lazy would update to, from what git already
@@ -39,22 +80,26 @@ function M.refresh()
   local Config = require("lazy.core.config")
   local Git = require("lazy.manage.git")
   local pinned = require("vimmune.store").read().pinned
-  M.updates, M.installed, fresh = {}, {}, true
+  M.updates, M.installed, M.moved, fresh = {}, {}, {}, true
   for name, plugin in pairs(Config.plugins) do
     if plugin.url and plugin._.installed and not plugin._.is_local then
       local info = Git.info(plugin.dir)
       M.installed[name] = { name = name, plugin = plugin, commit = info and info.commit }
       local guarded = pinned[name]
-      if info and (guarded or not plugin.pin) then
+      if Git.get_origin(plugin.dir) ~= plugin.url then
+        -- what the old repository offers says nothing about the new one
+        M.moved[name] = plugin
+      elseif info and not (guarded and pinned_by_you(plugin) or not guarded and plugin.pin) then
         local ok, target = pcall(Git.get_target, plugin)
-        if ok and target and target.commit and info.commit ~= target.commit then
+        local to = ok and target and target.commit and full_commit(plugin.dir, target.commit)
+        if to and to ~= info.commit then
           M.updates[name] = {
             name = name,
             plugin = plugin,
             from = info.commit,
-            to = target.commit,
+            to = to,
             branch = target.branch,
-            held = guarded ~= nil and guarded.blocked == target.commit,
+            held = guarded ~= nil and guarded.blocked == to,
           }
         end
       end
@@ -127,8 +172,7 @@ function M.apply(updates, cb)
             errors[#errors + 1] = task:output(vim.log.levels.ERROR)
           end
         end
-        local info = require("lazy.manage.git").info(p.dir)
-        local at = info and info.commit
+        local at = M.commit(p)
         results[#results + 1] = {
           name = u.name,
           ok = #errors == 0 and at == u.to,

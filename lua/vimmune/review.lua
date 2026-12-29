@@ -90,6 +90,18 @@ function M.open(id)
   return entry and body and Thread.restore(entry, body) or nil
 end
 
+-- Changes vimmune.json, or says why it can't: a read-only config folder must
+-- not take the audit down with it
+---@param fn fun(data: table)
+---@return boolean
+local function save(fn)
+  local ok, err = pcall(store.update, fn)
+  if not ok then
+    vim.notify("vimmune: could not update vimmune.json: " .. tostring(err), vim.log.levels.ERROR)
+  end
+  return ok
+end
+
 local function in_use()
   local ret = {}
   for _, t in ipairs(M.threads) do
@@ -117,22 +129,24 @@ end
 
 ---@param thread vimmune.Thread
 ---@param plugin LazyPlugin
-local function start_session(thread, plugin)
+---@param id string provider
+---@param options table
+local function start_session(thread, plugin, id, options)
   -- a session that was let go can still have an exit to report
   local me = {}
   thread.listening = me
-  local session, err = provider.start_session(thread.provider, {
+  local session, err = provider.start_session(id, {
     cwd = thread.ws,
-    instructions = prompt.instructions,
+    instructions = prompt.instructions(thread.fence),
     read_dirs = { plugin.dir },
-    options = thread.options,
+    options = options,
   }, function(ev)
     if thread.listening == me then
       thread:apply(ev)
     end
   end)
   if not session then
-    thread:notice("Could not start " .. thread.provider .. ": " .. tostring(err), "error")
+    thread:notice("Could not start " .. id .. ": " .. tostring(err), "error")
     return false
   end
   thread.session = session
@@ -184,19 +198,29 @@ local function begin(thread)
   -- an audit keeps the model it started with, even if the picker changes it
   thread.options = vim.deepcopy(provider.options(thread.provider))
   thread.started = vim.uv.now()
+  thread.fence = prompt.fence()
   if not plugin then
     thread:notice(thread.name .. " is not in your config anymore.", "error")
     return finish(thread, "failed")
+  end
+  if thread.kind == "package" then
+    -- it may have been updated while this one was in the queue
+    thread.commit = lazy.commit(plugin)
   end
   thread.ws = workspace.create(thread.id, in_use())
   thread:set_phase(thread.kind == "update" and "Collecting the diff" or "Listing every file", "preparing")
   status.changed()
 
-  local function review(title, text)
-    if thread.status == "stopped" then
+  local function review(err, title, text)
+    if thread.stopping then
+      thread:notice("Stopped.", "warn")
       return finish(thread, "stopped")
     end
-    if not start_session(thread, plugin) then
+    if err then
+      thread:notice("Could not collect what to review, so nothing was: " .. err, "error")
+      return finish(thread, "failed")
+    end
+    if not start_session(thread, plugin, thread.provider, thread.options) then
       return finish(thread, "failed")
     end
     thread:set_phase("Reviewing")
@@ -205,16 +229,18 @@ local function begin(thread)
 
   if thread.kind == "update" then
     local u = thread.update
-    workspace.prepare_update(thread.ws, u, function()
+    workspace.prepare_update(thread.ws, u, function(err)
       thread.signals = u.signals
       local earlier = store.read().pinned[thread.name]
-      review("Audit this update", prompt.update(u, thread.ws, cfg().inline_diff_kb * 1024, earlier))
+      local budget = cfg().inline_diff_kb * 1024
+      review(err, "Audit this update", not err and prompt.update(u, thread.ws, budget, thread.fence, earlier) or nil)
     end)
   else
-    workspace.prepare_scan(thread.ws, thread.name, plugin.dir, function(inv)
-      thread.signals = inv.signals
+    workspace.prepare_scan(thread.ws, thread.name, plugin.dir, function(err, inv)
+      thread.signals = inv and inv.signals
       local pinned = store.read().pinned[thread.name]
-      review("Audit the whole package", prompt.package(plugin, thread.commit, inv, pinned and pinned.summary))
+      local why = pinned and pinned.summary
+      review(err, "Audit the whole package", inv and prompt.package(plugin, thread.commit, inv, thread.fence, why))
     end)
   end
 end
@@ -270,7 +296,12 @@ function M.on_turn(thread, turn)
     thread:notice("The audit did not finish, so there is no verdict.", "error")
     return finish(thread, "failed")
   end
-  local verdicts, err = prompt.parse(thread:turn_text(turn), { thread.name })
+  local plugin = lazy.get(thread.name)
+  if thread.kind == "package" and plugin and lazy.commit(plugin) ~= thread.commit then
+    thread:notice("The plugin changed while it was being read, so this verdict counts for nothing. Audit it again.", "warn")
+    return finish(thread, "stopped")
+  end
+  local verdicts, err = prompt.parse(thread:turn_text(turn), { thread.name }, thread.fence)
   local v = verdicts and verdicts[thread.name]
   if not v then
     if not turn.retried and thread.session then
@@ -278,9 +309,10 @@ function M.on_turn(thread, turn)
         thread,
         "audit",
         "Ask for the verdict block",
-        ("Your reply has no valid vimmune verdict for %s (%s). Reply with only that block now."):format(
+        ("Your reply has no valid verdict for %s (%s). Reply with only the ```%s block now."):format(
           thread.name,
-          err or "its entry is missing"
+          err or "its entry is missing",
+          thread.fence
         ),
         { retried = true }
       )
@@ -345,18 +377,21 @@ function M.pin(thread)
   if not plugin then
     return
   end
-  store.update(function(data)
+  -- installed without waiting for this, maybe along with newer commits
+  local at = lazy.commit(plugin)
+  local late = at ~= thread.update.from
+  save(function(data)
     data.allowed[thread.name] = nil
     data.pinned[thread.name] = record(thread, {
       source = lazy.source(plugin),
       commit = thread.update.from,
       blocked = thread.update.to,
+      installed = late and at or nil,
     })
   end)
   lazy.pin(plugin)
   lazy.refresh()
-  if lazy.installed[thread.name] and lazy.installed[thread.name].commit == thread.commit then
-    -- installed without waiting for this
+  if late then
     thread:notice("Blocked, and already installed. Press X to go back to the version before it.", "error")
     return vim.notify(
       ("vimmune: %s was blocked, and you already installed it. Press A in :Lazy, then X to go back."):format(thread.name),
@@ -373,7 +408,7 @@ function M.unpin(thread)
   if not pinned or pinned.blocked ~= thread.commit then
     return
   end
-  store.update(function(data)
+  save(function(data)
     data.pinned[thread.name] = nil
   end)
   local plugin = lazy.get(thread.name)
@@ -401,10 +436,15 @@ function M.quarantine(thread)
   if not plugin then
     return
   end
-  store.update(function(data)
-    data.pinned[name] = nil
-    data.quarantined[name] = record(thread, { source = lazy.source(plugin), commit = thread.commit })
-  end)
+  -- without the record lazy would install it again right away
+  if
+    not save(function(data)
+      data.pinned[name] = nil
+      data.quarantined[name] = record(thread, { source = lazy.source(plugin), commit = thread.commit })
+    end)
+  then
+    return thread:notice("Looks malicious, and it could not be quarantined: vimmune.json can't be written.", "error")
+  end
   thread:notice("Uninstalling " .. name .. "…", "warn")
   lazy.uninstall(plugin, function(ok, err)
     lazy.refresh()
@@ -425,6 +465,8 @@ end
 ---@param names string[]
 ---@param note? string added to the one message at the end
 function M.install(names, note)
+  -- your specs or another Neovim may have moved things since the last look
+  lazy.refresh()
   local data, list = store.read(), {}
   for _, name in ipairs(names) do
     local u = lazy.updates[name]
@@ -438,18 +480,23 @@ function M.install(names, note)
     end
     return
   end
+  -- an approval releases an earlier pin; what you released stays on record
+  local function clears(d, u)
+    return d.pinned[u.name] or d.allowed[u.name] and d.allowed[u.name] ~= u.to
+  end
+  if vim.iter(list):any(function(u)
+    return clears(data, u)
+  end) then
+    save(function(d)
+      for _, u in ipairs(list) do
+        d.allowed[u.name] = d.allowed[u.name] == u.to and u.to or nil
+        d.pinned[u.name] = nil
+      end
+    end)
+  end
   for _, u in ipairs(list) do
     status.updating[u.name] = true
   end
-  -- an approval releases an earlier pin; what you released stays on record
-  store.update(function(d)
-    for _, u in ipairs(list) do
-      d.pinned[u.name] = nil
-      if d.allowed[u.name] ~= u.to then
-        d.allowed[u.name] = nil
-      end
-    end
-  end)
   status.changed()
   lazy.apply(list, function(results)
     lazy.refresh()
@@ -512,12 +559,13 @@ function M.ask(thread, text)
     table.insert(M.threads, thread)
   end
   local full = prompt.followup(thread, text)
-  thread.provider = cfg().provider
-  thread.options = vim.deepcopy(provider.options(thread.provider))
+  -- the thread keeps the model that gave the verdict; this one only answers
+  local id = cfg().provider
+  thread.fence = thread.fence or prompt.fence()
   if not (thread.ws and vim.uv.fs_stat(thread.ws)) then
     thread.ws = workspace.create(thread.id, in_use())
   end
-  if not start_session(thread, plugin) then
+  if not start_session(thread, plugin, id, vim.deepcopy(provider.options(id))) then
     return
   end
   thread:request("chat", text, text)
@@ -535,7 +583,8 @@ function M.stop(thread)
     status.changed()
   elseif thread.status == "preparing" then
     -- begin() sees this when the workspace is ready
-    thread:set_phase("Stopping", "stopped")
+    thread.stopping = true
+    thread:set_phase("Stopping")
   elseif thread.turn and thread.session then
     -- its exit comes back as an interrupted turn
     thread.session.stop_session()
@@ -548,7 +597,7 @@ end
 ---@param name string
 function M.release(name)
   local found
-  store.update(function(data)
+  local saved = save(function(data)
     local pin = data.pinned[name]
     found = pin or data.quarantined[name]
     if pin then
@@ -556,7 +605,9 @@ function M.release(name)
     end
     data.pinned[name], data.quarantined[name] = nil, nil
   end)
-  if not found then
+  if not saved then
+    return
+  elseif not found then
     return vim.notify("vimmune: " .. name .. " is not blocked or quarantined", vim.log.levels.WARN)
   end
   local plugin = lazy.get(name)

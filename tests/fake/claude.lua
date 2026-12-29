@@ -57,7 +57,7 @@ for line in io.lines() do
     for _, n in ipairs(names) do
       verdicts[#verdicts + 1] = { plugin = n, verdict = n:find("evil") and "block" or "approve", risk = n:find("evil") and "critical" or "none", summary = "checked " .. n, findings = {} }
     end
-    local reply = "All read.\n\n```vimmune\n" .. vim.json.encode({ verdicts = verdicts }) .. "\n```\n"
+    local reply = "All read.\n\n```" .. (text:match("vimmune%-%x+") or "vimmune") .. "\n" .. vim.json.encode({ verdicts = verdicts }) .. "\n```\n"
     local id2 = "msg_" .. turn .. "b"
     ev({ type = "message_start", message = { id = id2, usage = { input_tokens = 50, cache_read_input_tokens = 1000 } } })
     ev({ type = "content_block_start", index = 0, content_block = { type = "text", text = "" } })

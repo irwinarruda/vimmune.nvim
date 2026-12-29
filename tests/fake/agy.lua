@@ -27,7 +27,7 @@ for line in io.lines() do
   step({ step_index = 1, state = "ACTIVE", step_type = "tool", tool_name = "read_file", tool_info = info })
   step({ step_index = 1, state = "DONE", step_type = "tool", tool_name = "read_file", tool_info = vim.tbl_extend("force", info, { output = "3 lines" }) })
   local verdict = { plugin = name, verdict = "approve", risk = "none", summary = "checked " .. name, findings = {} }
-  local reply = "All read.\n\n```vimmune\n" .. vim.json.encode({ verdicts = { verdict } }) .. "\n```\n"
+  local reply = "All read.\n\n```" .. (text:match("vimmune%-%x+") or "vimmune") .. "\n" .. vim.json.encode({ verdicts = { verdict } }) .. "\n```\n"
   for i = 1, #reply, 20 do
     step({ step_index = 2, state = "ACTIVE", step_type = "agent_response", text_delta = reply:sub(i, i + 19) })
   end

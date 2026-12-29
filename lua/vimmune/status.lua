@@ -103,6 +103,11 @@ function M.package(name, data)
     return status(thread.status == "queued" and "queued" or "auditing")
   end
   local entry = p and p.commit and history.find(name, p.commit)
+  local pin = data.pinned[name]
+  if not entry and p and pin and pin.installed == p.commit then
+    -- it went in while its audit ran, along with something newer
+    return status("blocked", vim.tbl_extend("keep", { from = pin.commit }, pin))
+  end
   if not entry then
     local failed = p and require("vimmune.review").failed(name, "package", p.commit)
     return status(failed and "failed" or "none")

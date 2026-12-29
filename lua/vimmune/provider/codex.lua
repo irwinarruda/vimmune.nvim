@@ -235,7 +235,7 @@ function M.start_session(input, emit)
       summary = o.summary or "auto",
     }, function(err, res)
       if err then
-        emit({ type = "turn.completed", state = "failed", error = err.message })
+        emit({ type = "turn.completed", state = stopping and "interrupted" or "failed", error = err.message })
       elseif res and res.turn then
         turn_id = res.turn.id
       end
@@ -329,10 +329,12 @@ function M.start_session(input, emit)
   end
 
   local function fail(message)
-    emit({ type = "runtime.error", message = message })
+    if not stopping then
+      emit({ type = "runtime.error", message = message })
+    end
     if #queue > 0 then
       queue = {}
-      emit({ type = "turn.completed", state = "failed", error = message })
+      emit({ type = "turn.completed", state = stopping and "interrupted" or "failed", error = message })
     end
   end
 

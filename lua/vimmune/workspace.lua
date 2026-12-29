@@ -37,72 +37,56 @@ local function write(path, text)
 end
 
 -- Fills in what the reviewer and the UI need about one pending update:
--- commits, file stats, diff, a snapshot of the new tree and the pattern scan
+-- commits, file stats, diff, a snapshot of the new tree and the pattern scan.
+-- All of it or an error: a reviewer that sees half could approve the rest.
 ---@param ws string
 ---@param u vimmune.Update
----@param cb fun()
+---@param cb fun(err?: string)
 function M.prepare_update(ws, u, cb)
-  local dir = u.plugin.dir
-  local base = ws .. "/" .. u.name
-  vim.fn.mkdir(base, "p")
-  local pending = 6
-  local function done()
-    pending = pending - 1
-    if pending > 0 then
-      return
+  git.async(function()
+    local dir, base = u.plugin.dir, ws .. "/" .. u.name
+    vim.fn.mkdir(base, "p")
+    u.commits = git.commits(dir, u.from, u.to)
+    u.rewritten = not git.is_ancestor(dir, u.from, u.to)
+
+    local change = git.change(dir, u.from, u.to, base .. "/tree", ws .. "/.git-tmp")
+    u.files, u.missing, u.diff = change.files, change.missing, change.diff
+    u.adds, u.dels = 0, 0
+    for _, f in ipairs(u.files) do
+      u.adds = u.adds + (f.adds or 0)
+      u.dels = u.dels + (f.dels or 0)
     end
-    u.signals = u.signals or {}
+    write(base .. "/update.diff", u.diff)
+    -- not every reviewer has a tool to list folders
+    local names = {}
+    for name, kind in vim.fs.dir(base .. "/tree", { depth = math.huge }) do
+      if kind ~= "directory" then
+        names[#names + 1] = name
+      end
+    end
+    table.sort(names)
+    write(base .. "/files.txt", table.concat(names, "\n") .. "\n")
+
+    u.signals = {}
     if u.rewritten then
-      table.insert(u.signals, 1, {
+      u.signals[1] = {
         rule = "history",
         severity = "high",
         label = "rewritten history",
         file = "(git)",
         text = "the new commit does not descend from the installed one",
-      })
+      }
     end
-    for _, f in ipairs(u.files or {}) do
+    for _, path in ipairs(u.missing) do
+      u.signals[#u.signals + 1] = { rule = "submodule", severity = "high", label = "submodule nobody can read", file = path }
+    end
+    heuristics.scan_diff(u.diff, u.signals, git.breathe)
+    for _, f in ipairs(u.files) do
       if heuristics.is_build(f.path) then
         u.signals[#u.signals + 1] = { rule = "build", severity = "medium", label = "build script changed", file = f.path }
       end
     end
-    cb()
-  end
-
-  git.commits(dir, u.from, u.to, function(commits)
-    u.commits = commits
-    done()
-  end)
-  git.is_ancestor(dir, u.from, u.to, function(ok)
-    u.rewritten = not ok
-    done()
-  end)
-  git.numstat(dir, u.from, u.to, function(files)
-    u.files, u.adds, u.dels = files, 0, 0
-    for _, f in ipairs(files) do
-      u.adds = u.adds + (f.adds or 0)
-      u.dels = u.dels + (f.dels or 0)
-    end
-    done()
-  end)
-  git.diff(dir, u.from, u.to, function(diff)
-    u.diff = diff
-    u.diff_path = base .. "/update.diff"
-    write(u.diff_path, diff)
-    local signals = heuristics.scan_diff(diff)
-    u.signals = vim.list_extend(u.signals or {}, signals)
-    done()
-  end)
-  git.snapshot(dir, u.to, base .. "/tree", function(ok, err)
-    u.tree = ok and (base .. "/tree") or nil
-    u.tree_error = not ok and err or nil
-    done()
-  end)
-  -- not every reviewer has a tool to list folders
-  git.tree(dir, u.to, function(files)
-    write(base .. "/files.txt", table.concat(files, "\n") .. "\n")
-    done()
-  end)
+  end, cb)
 end
 
 ---@class vimmune.Inventory
@@ -111,41 +95,32 @@ end
 ---@field signals vimmune.Signal[]
 ---@field path string
 
--- Lists every file of an installed package and pattern-scans it, in batches
--- so the UI keeps drawing
+-- Lists every file of an installed package and pattern-scans it
 ---@param ws string
 ---@param name string
 ---@param dir string
----@param cb fun(inv: vimmune.Inventory)
+---@param cb fun(err?: string, inv?: vimmune.Inventory)
 function M.prepare_scan(ws, name, dir, cb)
-  local base = ws .. "/" .. name
-  vim.fn.mkdir(base, "p")
-  git.tracked(dir, function(tracked)
-    git.untracked(dir, function(untracked)
-      local files = vim.list_extend(vim.list_slice(tracked), untracked)
-      local signals, seen = {}, {}
-      local i = 0
-      local function step()
-        local stop = math.min(i + 150, #files, 4000)
-        while i < stop do
-          i = i + 1
-          heuristics.scan_file(dir .. "/" .. files[i], files[i], signals, seen)
-        end
-        if i < math.min(#files, 4000) then
-          return vim.schedule(step)
-        end
-        local lines = { "# tracked by git (" .. #tracked .. ")" }
-        vim.list_extend(lines, tracked)
-        lines[#lines + 1] = ""
-        lines[#lines + 1] = "# on disk but not tracked by git (" .. #untracked .. ")"
-        vim.list_extend(lines, untracked)
-        local path = base .. "/inventory.txt"
-        write(path, table.concat(lines, "\n") .. "\n")
-        cb({ tracked = tracked, untracked = untracked, signals = signals, path = path })
+  git.async(function()
+    local base = ws .. "/" .. name
+    vim.fn.mkdir(base, "p")
+    local tracked, untracked = git.tracked(dir), git.untracked(dir)
+    local signals, seen = {}, {}
+    for i, file in ipairs(vim.list_extend(vim.list_slice(tracked), untracked)) do
+      if i > 4000 then
+        break
       end
-      step()
-    end)
-  end)
+      heuristics.scan_file(dir, file, signals, seen, git.breathe)
+    end
+    local lines = { "# tracked by git (" .. #tracked .. ")" }
+    vim.list_extend(lines, tracked)
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "# on disk but not tracked by git (" .. #untracked .. ")"
+    vim.list_extend(lines, untracked)
+    local path = base .. "/inventory.txt"
+    write(path, table.concat(lines, "\n") .. "\n")
+    return { tracked = tracked, untracked = untracked, signals = signals, path = path }
+  end, cb)
 end
 
 return M

@@ -106,6 +106,10 @@ function M.render()
     line = #L.lines
   elseif here and here.key then
     line = (M.find(here.key) or line - offset) + offset
+    -- what it had unfolded can shrink: stay on it
+    while line > 1 and M.find(here.key) and (L.rows[line] or {}).key ~= here.key do
+      line = line - 1
+    end
   end
   api.nvim_win_set_cursor(S.win, { math.max(1, math.min(line, #L.lines)), follow and 0 or cursor[2] })
 
@@ -200,8 +204,10 @@ end
 local function show(name)
   S.page = name
   open_window()
-  api.nvim_win_set_buf(S.win, page().buf())
   local wo = vim.wo[S.win]
+  wo.winfixbuf = false
+  api.nvim_win_set_buf(S.win, page().buf())
+  wo.winfixbuf = true -- <C-o> must not bring one of your files in here
   wo.wrap = name == "thread"
   wo.linebreak = true
   wo.breakindent = true
@@ -280,7 +286,14 @@ function M.diff(name, from, to)
   if not (plugin and from and to) then
     return vim.notify("vimmune: no update here to show a diff of", vim.log.levels.INFO)
   end
-  require("vimmune.git").diff(plugin.dir, from, to, function(diff)
+  local git, tmp = require("vimmune.git"), vim.fn.tempname()
+  git.async(function()
+    return git.change(plugin.dir, from, to, tmp .. "/tree", tmp).diff
+  end, function(err, diff)
+    vim.fn.delete(tmp, "rf")
+    if err then
+      return vim.notify("vimmune: no diff: " .. err, vim.log.levels.ERROR)
+    end
     vim.cmd.tabnew()
     local buf = api.nvim_get_current_buf()
     api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(diff, "\n", { plain = true }))
