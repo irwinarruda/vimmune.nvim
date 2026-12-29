@@ -84,8 +84,8 @@ function M.get(name)
   return require("lazy.core.config").plugins[name]
 end
 
--- The string your spec used for the plugin ("folke/trouble.nvim" or a url),
--- which vimmune.spec needs to write a fragment that merges into it
+-- Where the plugin comes from, as your spec says it ("folke/trouble.nvim" or a
+-- url), for whoever reads vimmune.json
 function M.source(plugin)
   return plugin[1] or plugin.url
 end

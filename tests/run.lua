@@ -88,11 +88,11 @@ test("spec turns pins and quarantines into lazy fragments", function()
   })
   local specs = dofile(root .. "/lua/vimmune/spec.lua")
   table.sort(specs, function(a, b)
-    return a.name < b.name
+    return a[1] < b[1]
   end)
   eq(specs, {
-    { "bad/evil.nvim", name = "evil.nvim", enabled = false, optional = true },
-    { "folke/trouble.nvim", name = "trouble.nvim", pin = true, optional = true },
+    { "evil.nvim", enabled = false, optional = true },
+    { "trouble.nvim", pin = true, optional = true },
   })
 end)
 

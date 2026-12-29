@@ -237,6 +237,12 @@ step("a block that lands after the install is loud, and can be undone", function
   end)
 end)
 
+step("the pin holds after a restart, without touching the source", function()
+  require("lazy.core.plugin").load()
+  local plugin = lazy.get("evil.nvim")
+  eq({ plugin.pin, plugin.url }, { true, "file://" .. tmp .. "/up/evil.nvim" })
+end)
+
 step("a malicious package is uninstalled, and lazy keeps it out", function()
   review.start({ "worse-evil.nvim" }, "package")
   wait("the quarantine", function()
