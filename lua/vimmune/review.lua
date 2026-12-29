@@ -182,7 +182,7 @@ local function finish(thread, state)
       t:notice("Not started: the audits before it kept failing.", "warn")
     end
     vim.notify(
-      ("vimmune: two audits failed in a row, so %d more were not started. Press A in :Lazy to see why."):format(#dropped),
+      ("vimmune: two audits failed in a row, so %d more were not started. Open :Vimmune to see why."):format(#dropped),
       vim.log.levels.ERROR
     )
   end
@@ -394,7 +394,7 @@ function M.pin(thread)
   if late then
     thread:notice("Blocked, and already installed. Press X to go back to the version before it.", "error")
     return vim.notify(
-      ("vimmune: %s was blocked, and you already installed it. Press A in :Lazy, then X to go back."):format(thread.name),
+      ("vimmune: %s was blocked, and you already installed it. Open :Vimmune and press X to go back."):format(thread.name),
       vim.log.levels.ERROR
     )
   end

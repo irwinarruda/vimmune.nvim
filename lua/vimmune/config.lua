@@ -22,11 +22,12 @@ M.defaults = {
       effort = nil,
     },
   },
-  -- Key of the Audit button in :Lazy, which opens vimmune. false adds no button
-  lazy_key = "A",
+  -- Key of the Vimmune tab in :Lazy, which opens vimmune. false adds no tab
+  lazy_key = "V",
   -- Shields in :Lazy, and updates that wait for their audit
   guard = true,
-  -- Audit pending updates as soon as :Lazy shows them. false waits for you to ask
+  -- Audit pending updates as soon as :Lazy opens, and check for them first when
+  -- lazy's own checker is off. false waits for you to ask
   auto_audit = true,
   -- Audits running at the same time; the rest wait in a queue
   parallel = 3,

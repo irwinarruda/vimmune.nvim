@@ -141,18 +141,21 @@ local function press(key)
   map.callback()
 end
 
-step(":Lazy audits what it shows as pending, and says so on every row", function()
+step("opening :Lazy is enough: it checks, audits and says so on every row", function()
   for _, name in ipairs({ "evil.nvim", "tidy.nvim" }) do
     v[name][2] = release(name, 2)
   end
   require("lazy.view").show("home")
-  check()
+  wait("the check", function()
+    return shields():find("checking for updates", 1, true) ~= nil
+  end)
   wait("verdicts", function()
     return state("tidy.nvim") == "passed" and state("evil.nvim") == "blocked"
   end)
   vim.wait(50)
   has("blocked · critical", shields())
-  has("2/2 updates audited · 1 blocked", shields())
+  has("2/2 updates audited · 1 blocked · V for details", shields())
+  has("Vimmune (V)", text(require("lazy.view").view.buf))
   eq(store.read().pinned["evil.nvim"].blocked, v["evil.nvim"][2])
 end)
 
@@ -400,7 +403,7 @@ step("the hub keeps its keys, and Audit finds the plugin under the cursor", func
   ui.hub()
   press("2")
   vim.cmd("bdelete")
-  require("lazy.view.commands").commands.audit()
+  require("lazy.view.commands").commands.vimmune()
   ui.hub({ tab = "plugins", focus = "tidy.nvim" })
   assert(vim.fn.maparg("q", "n") ~= "" or vim.fn.maparg("q", "n", false, true).callback, "no keys after :bdelete")
   eq(vim.api.nvim_get_current_line():match("tidy.nvim"), "tidy.nvim")

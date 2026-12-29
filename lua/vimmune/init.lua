@@ -1,7 +1,7 @@
 -- vimmune: an AI security audit between lazy.nvim and your plugins.
 --
 --   :Lazy                      shields on every audited plugin; updates wait for their audit
---   :Lazy -> Audit (A)         the hub, on the plugin under the cursor
+--   :Lazy -> Vimmune (V)       the hub, on the plugin under the cursor
 --   :Vimmune                   the hub
 --   :Vimmune audit [plugin]    fetch and audit pending updates
 --   :Vimmune scan <plugin>     audit an installed package
