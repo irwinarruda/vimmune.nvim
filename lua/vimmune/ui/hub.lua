@@ -212,13 +212,19 @@ local function header(L)
   L:align_right(L:add({}), right and { right } or {})
 end
 
+-- The audit a row shows. A plugin can have two at once, and the installed
+-- version can still be under the audit of its update.
+local function auditing(row)
+  return review().auditing(row.name, row.kind) or review().auditing(row.name)
+end
+
 local function details(L, row)
   local meta = { key = row.key, row = row }
   local indent = 7
   if row.entry then
     D.verdict(L, row.entry, indent, meta)
   end
-  local thread = S.tab ~= "history" and review().auditing(row.name)
+  local thread = S.tab ~= "history" and auditing(row)
   local u = thread and thread.update
   D.commits(L, u and u.commits, indent, meta)
   D.signals(L, thread and thread.signals, indent, meta)
@@ -531,11 +537,26 @@ function M.quarantine(name)
   })
 end
 
+-- What R would undo right now
+---@param name string
+---@return table? entry, boolean quarantined, string? commit
+local function decision(name)
+  local data, u = store.read(), lazy.updates[name]
+  local entry = data.quarantined[name]
+  if entry then
+    return entry, true, entry.commit
+  end
+  local s = u and status.update(u, data)
+  if s and s.state == "blocked" then
+    return s.entry, false, u.to
+  end
+  entry = data.pinned[name]
+  return entry, false, entry and entry.blocked
+end
+
 ---@param name string
 function M.release(name)
-  local data, u = store.read(), lazy.updates[name]
-  local s = u and status.update(u, data)
-  local entry = data.quarantined[name] or s and s.state == "blocked" and s.entry or data.pinned[name]
+  local entry, quarantined, commit = decision(name)
   if not entry then
     return vim.notify("vimmune: " .. name .. " is not blocked or quarantined", vim.log.levels.INFO)
   end
@@ -549,9 +570,13 @@ function M.release(name)
     choices = {
       {
         key = "r",
-        label = data.quarantined[name] and "Let lazy install it again" or "Allow this update anyway",
+        label = quarantined and "Let lazy install it again" or "Allow this update anyway",
         hl = "VimmuneWarn",
         run = function()
+          local _, still, now = decision(name)
+          if still ~= quarantined or now ~= commit then
+            return M.release(name) -- another verdict came in: show that one
+          end
           review().release(name)
         end,
       },
@@ -651,7 +676,7 @@ local function keymaps()
     ["<C-c>"] = {
       function()
         local row = current()
-        local thread = row and (row.id and review().open(row.id) or review().auditing(row.name))
+        local thread = row and (row.id and review().open(row.id) or auditing(row))
         if thread and thread:active() then
           review().stop(thread)
         end

@@ -102,6 +102,15 @@ local function save(fn)
   return ok
 end
 
+-- Puts an audit in the history. The queue goes on when that can't be written.
+---@param thread vimmune.Thread
+local function keep(thread)
+  local ok, err = pcall(history.record, thread)
+  if not ok then
+    vim.notify("vimmune: could not save the audit: " .. tostring(err), vim.log.levels.ERROR)
+  end
+end
+
 local function in_use()
   local ret = {}
   for _, t in ipairs(M.threads) do
@@ -173,7 +182,7 @@ local function finish(thread, state)
   thread.status = state
   running = running - 1
   stop_session(thread)
-  history.record(thread)
+  keep(thread)
   failures = state == "failed" and failures + 1 or 0
   if failures >= 2 and #queue > 0 then
     -- logged out, out of quota, offline: the rest would fail the same way
@@ -289,7 +298,7 @@ function M.on_turn(thread, turn)
   if turn.purpose == "chat" then
     stop_session(thread)
     thread.phase = nil
-    history.record(thread)
+    keep(thread)
     return thread:changed()
   end
   if turn.state == "interrupted" then
@@ -415,7 +424,7 @@ function M.unpin(thread)
   end)
   local plugin = lazy.get(thread.name)
   if plugin then
-    plugin.pin = false
+    plugin.pin = lazy.pinned_by_you(plugin)
   end
   lazy.refresh()
 end
@@ -458,7 +467,7 @@ function M.quarantine(thread)
     else
       thread:notice("Quarantined, but it could not be uninstalled: " .. tostring(err), "error")
     end
-    history.record(thread)
+    keep(thread)
     status.changed()
   end)
 end

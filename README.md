@@ -79,7 +79,9 @@ with the full diff, a snapshot of the new commit exactly as lazy will write it
 to disk (submodules included for both) and a quick pattern scan for
 red flags (reads of `~/.ssh` or `~/.aws`, `curl`, `loadstring`, base64 blobs,
 shell profile writes, text aimed at AI reviewers...), and the reviewer reads
-from there. If any of that can't be collected, the audit fails. No verdict
+from there. If any of that can't be collected, the audit fails. The one
+exception is a submodule whose new commit is not on this machine: the reviewer
+is told, and blocks unless nothing in the plugin can load it. No verdict
 means nothing changes: passing is the only way in. The verdict has to carry a
 tag made up for that one audit, so code can't bring its own.
 

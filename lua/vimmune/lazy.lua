@@ -43,12 +43,14 @@ end
 
 -- A pin of your own, under the one vimmune.spec may have added. lazy stacks the
 -- specs of a plugin as metatables.
-local function pinned_by_you(plugin)
+---@param plugin LazyPlugin
+---@return boolean
+function M.pinned_by_you(plugin)
   local mt = getmetatable(plugin)
   while mt and type(mt.__index) == "table" do
     local spec = mt.__index
-    if rawget(spec, "pin") and not rawget(spec, "vimmune") then
-      return true
+    if rawget(spec, "pin") ~= nil and not rawget(spec, "vimmune") then
+      return rawget(spec, "pin") == true -- the last one you wrote wins
     end
     mt = getmetatable(spec)
   end
@@ -91,7 +93,7 @@ function M.refresh()
       if Git.get_origin(plugin.dir) ~= plugin.url then
         -- what the old repository offers says nothing about the new one
         M.moved[name] = plugin
-      elseif info and not (guarded and pinned_by_you(plugin) or not guarded and plugin.pin) then
+      elseif info and not (guarded and M.pinned_by_you(plugin) or not guarded and plugin.pin) then
         local ok, target = pcall(Git.get_target, plugin)
         local to = ok and target and target.commit and full_commit(plugin.dir, target.commit)
         if to and to ~= info.commit then

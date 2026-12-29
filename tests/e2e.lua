@@ -547,6 +547,49 @@ step("a block that is only in the history still holds, and can be released", fun
   eq(state("evil.nvim"), "released")
 end)
 
+step("releasing one block never releases a newer one", function()
+  local shown = v["evil.nvim"][6]
+  store.update(function(data)
+    data.allowed["evil.nvim"] = nil
+    data.pinned["evil.nvim"] = { blocked = shown, summary = "the old one" }
+  end)
+  lazy.refresh()
+  require("vimmune.ui.hub").release("evil.nvim")
+  wait("the question", function()
+    return vim.bo.filetype == "vimmune_confirm"
+  end)
+  has("the old one", text())
+  local newer = release("evil.nvim", 7)
+  check()
+  review.start({ "evil.nvim" }, "update")
+  idle()
+  press("r")
+  has("checked evil.nvim", text())
+  eq({ state("evil.nvim"), store.read().allowed["evil.nvim"] }, { "blocked", nil })
+  answer("q")
+  eq(lazy.updates["evil.nvim"].to, newer)
+end)
+
+step("a pin you turned off again is not yours", function()
+  local plugin = setmetatable({}, { __index = setmetatable({ pin = true, vimmune = true }, {
+    __index = setmetatable({ pin = false }, { __index = { pin = true } }),
+  }) })
+  eq(lazy.pinned_by_you(plugin), false)
+end)
+
+step("a history that can't be written does not stop the queue", function()
+  local history = require("vimmune.history")
+  local save, parallel = history.save, require("vimmune.config").options.parallel
+  history.save = function()
+    error("read-only")
+  end
+  require("vimmune.config").options.parallel = 1
+  review.start({ "calm.nvim", "tidy.nvim" }, "package")
+  idle()
+  history.save, require("vimmune.config").options.parallel = save, parallel
+  has("could not save the audit", table.concat(said, "\n"))
+end)
+
 step("a clone that fails is not called an install", function()
   respec("calm.nvim", { url = "file://" .. tmp .. "/up/nowhere.nvim" })
   guard.request("update", { "calm.nvim" })
@@ -586,7 +629,7 @@ step("a question adds to what the audit cost", function()
 end)
 
 step("an unwritable vimmune.json does not lose the verdict", function()
-  release("evil.nvim", 7)
+  release("evil.nvim", 8)
   check()
   local file = assert(io.open(store.path(), "w"))
   file:write("<<<<<<< HEAD\n")

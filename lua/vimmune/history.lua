@@ -79,14 +79,16 @@ function M.list()
 end
 
 -- The newest verdict on a commit. An update's verdict only covers the step
--- between two commits, so with `from` it has to start at the same one.
+-- between two commits, so with `from` it has to start at the same one. A whole
+-- package was read from disk, where you may have edited it: that can hold an
+-- update to the same commit, not clear it.
 ---@param name string
 ---@param commit string
 ---@param from? string
 ---@return vimmune.Entry?
 function M.find(name, commit, from)
   for _, e in ipairs(load_all().by_name[name] or {}) do
-    if e.verdict and e.to == commit and (e.kind == "package" or not from or e.from == from) then
+    if e.verdict and e.to == commit and (not from or e.from == from or e.kind == "package" and e.verdict == "block") then
       return e
     end
   end
