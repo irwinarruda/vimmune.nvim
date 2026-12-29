@@ -77,10 +77,10 @@ Audit (A) opens the window on the plugin under the cursor.
 Pending updates on top, every other installed plugin below, past audits in
 the second tab.
 
-  <CR>          open the audit's thread, live or finished
+  <CR>          open the audit, live or finished
   <Tab>         unfold the verdict in place
   a             audit: the update if there is one, else the whole package
-  s             audit the version you have installed
+  s             audit the installed version
   A             audit every update without a verdict
   u / U         update this one / everything
   <Space>       select; `a`, `s` and `u` then act on the selection
@@ -96,11 +96,12 @@ the second tab.
   q             close; audits keep running
   ?             list these keys
 
-A thread opens on its verdict, followed by what the reviewer was asked, read,
+An audit opens on its verdict, followed by what the reviewer was asked, read,
 thought and answered.
 
   i             ask the reviewer a question, on any audit however old
   r             audit again
+  R             release a blocked update
   <Tab> <CR>    fold or unfold the block under the cursor
   zM / zR       fold / unfold every block
   ]] / [[       next / previous block
@@ -193,8 +194,8 @@ Defaults (the model picker's choice wins over `provider`, `model` and
       size = { width = 0.86, height = 0.86 },
       border = "rounded",
       thinking = "auto",   -- "auto", "open" or "closed"
-      icons = { shield = "󰒘", ok = "󰕥", open = "󰒙", alert = "󰻌",
-                wait = "◌", failed = "✗" },
+      icons = { shield = "󰒘", ok = "󰕥", open = "󰒙", released = "󰢏",
+                alert = "󰻌", wait = "◌", failed = "✗" },
     },
   }
 <

@@ -23,6 +23,7 @@ local S = {
   frame = 0,
   pending = false,
   footer = nil,
+  dim = false,
 }
 
 ---@return vimmune.Page
@@ -40,18 +41,27 @@ function M.visible()
   return S.win ~= nil and api.nvim_win_is_valid(S.win)
 end
 
+-- The way out and the list of keys always fit; the others go in the order they
+-- are given for as long as there is room
 local function footer(keys)
+  local always = { { "q", S.page == "hub" and "close" or "back" }, { "?", "keys" } }
+  local function size(k)
+    return api.nvim_strwidth(k[1] .. " " .. k[2] .. "  ")
+  end
+  local room = api.nvim_win_get_width(S.win) - 4 - size(always[1]) - size(always[2])
   local ret = { { " ", "FloatBorder" } }
-  local room = api.nvim_win_get_width(S.win) - 4
-  for i, k in ipairs(keys) do
-    local text = " " .. k[2] .. (i < #keys and "  " or " ")
-    room = room - api.nvim_strwidth(k[1] .. text)
+  local function add(k)
+    ret[#ret + 1] = { k[1], "VimmuneKey" }
+    ret[#ret + 1] = { " " .. k[2] .. "  ", "FloatFooter" }
+  end
+  for _, k in ipairs(keys) do
+    room = room - size(k)
     if room < 0 then
       break
     end
-    ret[#ret + 1] = { k[1], "VimmuneKey" }
-    ret[#ret + 1] = { text, "FloatFooter" }
+    add(k)
   end
+  vim.tbl_map(add, always)
   return ret
 end
 
@@ -88,7 +98,7 @@ function M.render()
   local offset = here and here.key and cursor[1] - (M.find(here.key) or cursor[1]) or 0
 
   local L = p.build(api.nvim_win_get_width(S.win), D.spinner(S.frame))
-  D.paint(buf, L)
+  D.paint(buf, L, S.dim)
   p.rows = L.rows
 
   local line = cursor[1]
@@ -107,6 +117,13 @@ function M.render()
       api.nvim_win_set_config(S.win, { footer = f, footer_pos = "center" })
     end
   end
+end
+
+-- Fades the page while something else is in front of it
+---@param on boolean
+function M.dim(on)
+  S.dim = on
+  M.render()
 end
 
 function M.schedule()

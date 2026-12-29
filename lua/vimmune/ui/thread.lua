@@ -169,7 +169,7 @@ local function state_chunks(thread)
     local words = ok and "Passed" or (thread.kind == "update" and "Blocked" or "Malicious")
     return {
       { " " .. (ok and icons.ok or icons.alert) .. " " .. words, ok and "VimmuneOk" or "VimmuneError" },
-      { " · risk " .. tostring(v.risk), D.RISK_HL[v.risk] or "VimmuneDim" },
+      { v.risk == "none" and "" or (" · %s%s"):format(v.risk, ok and " risk" or ""), D.RISK_HL[v.risk] or "VimmuneDim" },
     }
   elseif thread.status ~= "failed" then
     return { { " ■ No verdict", "VimmuneWarn" } }
@@ -179,8 +179,7 @@ end
 
 local function header(L, thread)
   local l = L:add({
-    { " " .. cfg().ui.icons.shield .. " ", "VimmuneBrand" },
-    { thread.name, "VimmuneTitle" },
+    { " " .. thread.name, "VimmuneTitle" },
     { thread.kind == "update" and "  update audit" or "  whole package audit", "VimmuneDim" },
   })
   local options = thread.options or require("vimmune.provider").options(thread.provider)
@@ -223,7 +222,7 @@ local function header(L, thread)
     chunks[#chunks + 1] = { "  installed version", "VimmuneDim" }
   end
   if thread.signals and #thread.signals > 0 then
-    chunks[#chunks + 1] = { "  ⚑ " .. D.plural(#thread.signals, "pattern hit"), "VimmuneWarn" }
+    chunks[#chunks + 1] = { "  ⚑ " .. D.plural(#thread.signals, "red flag"), "VimmuneWarn" }
   end
   L:add(chunks, meta)
   if S.open then
@@ -267,18 +266,20 @@ function M.footer()
   else
     keys[#keys + 1] = { "i", "ask" }
     keys[#keys + 1] = { "r", "audit again" }
-    if thread.kind == "update" and require("vimmune.lazy").updates[thread.name] then
+    local u = thread.kind == "update" and require("vimmune.lazy").updates[thread.name]
+    local stands = u and require("vimmune.status").update(u)
+    if stands and stands.go then
       keys[#keys + 1] = { "u", "update" }
-    end
-    if thread.kind == "update" and thread.verdict and thread.verdict.verdict == "block" then
-      keys[#keys + 1] = { "s", "audit installed version" }
+    elseif stands and stands.state == "blocked" then
+      keys[#keys + 1] = { "R", "release" }
+      keys[#keys + 1] = { "s", "audit the installed version" }
     end
     local state = require("vimmune.status").package(thread.name).state
     if state == "malicious" or state == "blocked" then
       keys[#keys + 1] = { "X", state == "blocked" and "go back" or "quarantine" }
     end
   end
-  vim.list_extend(keys, { { "<Tab>", "fold" }, { "q", "back" }, { "?", "keys" } })
+  keys[#keys + 1] = { "<Tab>", "fold" }
   return keys
 end
 
@@ -344,7 +345,8 @@ local HELP = {
   { "i", "ask the reviewer a follow-up question" },
   { "r", "audit again, with the model picked now" },
   { "u", "install this update" },
-  { "s", "audit the version you have installed" },
+  { "s", "audit the installed version" },
+  { "R", "release a blocked update" },
   { "d", "open the diff" },
   { "X", "uninstall a malicious package, or undo a blocked update" },
   { "<C-c>", "stop this audit" },
@@ -428,6 +430,12 @@ local function keymaps()
         require("vimmune.guard").request("update", { S.thread.name })
       end,
       "Update",
+    },
+    R = {
+      function()
+        require("vimmune.ui.hub").release(S.thread.name)
+      end,
+      "Release",
     },
     X = {
       function()

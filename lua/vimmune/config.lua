@@ -48,6 +48,7 @@ M.defaults = {
       shield = "󰒘",
       ok = "󰕥",
       open = "󰒙",
+      released = "󰢏",
       alert = "󰻌",
       wait = "◌",
       failed = "✗",

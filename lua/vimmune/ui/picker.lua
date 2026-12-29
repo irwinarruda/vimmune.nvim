@@ -107,6 +107,13 @@ local function empty_text()
   return { "Loading models…", "" }
 end
 
+-- The rail has only glyphs, so the title says whose models these are
+local function title()
+  local p = provider().get(S.tab)
+  local whose = S.query ~= "" and "every provider" or p and p.label or "favorites"
+  return (" Model for the next audits · %s "):format(whose)
+end
+
 local function layout()
   local width = math.min(78, vim.o.columns - 4)
   local height = math.min(18, vim.o.lines - 6)
@@ -206,6 +213,7 @@ local function render()
     L:add(chunks)
   end
   D.paint(api.nvim_win_get_buf(S.win), L)
+  api.nvim_win_set_config(S.win, { title = title(), title_pos = "center" })
   -- the cursor sits on the selection, so screen readers and plugins follow it
   local line = #S.rows == 0 and 1 or S.index - S.top + 3
   api.nvim_win_set_cursor(S.win, { math.min(line, height), 0 })
@@ -224,6 +232,7 @@ local function close()
       api.nvim_win_close(w, true)
     end
   end
+  require("vimmune.ui").dim(false)
 end
 
 local function choose()
@@ -438,7 +447,7 @@ function M.open()
     col = math.floor((vim.o.columns - width) / 2),
     style = "minimal",
     border = "rounded",
-    title = " Model for the next audits ",
+    title = title(),
     title_pos = "center",
     footer = footer,
     footer_pos = "center",
@@ -451,6 +460,7 @@ function M.open()
     once = true,
     callback = close,
   })
+  require("vimmune.ui").dim(true)
   load()
   collect()
   select_current()

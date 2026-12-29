@@ -12,29 +12,52 @@ local api = vim.api
 ---@field hl? string
 ---@field run fun()
 
--- `lines` as a function is called again on every status change, and has to
--- return as many lines each time
----@param q {title: string, lines?: table[]|fun(): table[], choices: vimmune.Choice[], cancel?: string, apart?: vimmune.Choice}
+---@class vimmune.Question
+---@field title string
+---@field lines? table[]
+---@field choices vimmune.Choice[]
+---@field cancel? string
+---@field apart? vimmune.Choice needs its own key: <CR> never picks it
+
+local CANCEL = "q"
+
+---@param q vimmune.Question|fun(): vimmune.Question a function is asked again on every status change
 function M.open(q)
-  local choices = vim.list_extend({}, q.choices)
-  choices[#choices + 1] = { key = "q", label = q.cancel or "Cancel", run = function() end }
+  local ask = type(q) == "function" and q or nil
+  local buf, win
+  local rows, now = {}, {} ---@type table<integer, vimmune.Choice>, table<string, vimmune.Choice>
 
-  local all = vim.list_extend({ q.apart }, choices)
-
-  local live = type(q.lines) == "function"
-  local lines = live and q.lines() or q.lines or {}
-  local width = api.nvim_strwidth(q.title) + 4
-  for _, chunks in ipairs(lines) do
-    width = math.max(width, D.width(chunks) + (live and 10 or 3)) -- room for a longer state
+  local function choose(c)
+    if c and win then
+      local w = win
+      win = nil
+      if api.nvim_win_is_valid(w) then
+        api.nvim_win_close(w, true)
+      end
+      c.run()
+    end
   end
-  for _, c in ipairs(all) do
-    width = math.max(width, api.nvim_strwidth(c.label) + 8)
+  local function row()
+    return rows[api.nvim_win_get_cursor(win)[1]]
   end
-  width = math.min(width, vim.o.columns - 4)
 
-  local first = #lines > 0 and #lines + 3 or 2
-  local last = first + #choices - 1
-  local function build()
+  local function draw()
+    q = ask and ask() or q
+    local lines = q.lines or {}
+    local choices = vim.list_extend({}, q.choices)
+    choices[#choices + 1] = { key = CANCEL, label = q.cancel or "Cancel", run = function() end }
+    local all = vim.list_extend({ q.apart }, choices)
+
+    local width = api.nvim_strwidth(q.title) + 4
+    for _, chunks in ipairs(lines) do
+      width = math.max(width, D.width(chunks) + 3)
+    end
+    for _, c in ipairs(all) do
+      width = math.max(width, api.nvim_strwidth(c.label) + 8)
+    end
+    -- never narrower than it was, so it does not twitch
+    width = math.min(math.max(width, win and api.nvim_win_get_width(win) or 0), vim.o.columns - 4)
+
     local L = D.Lines.new(width)
     L:add({})
     for _, chunks in ipairs(lines) do
@@ -43,97 +66,79 @@ function M.open(q)
     if #lines > 0 then
       L:add({})
     end
+    local on = win and row()
+    rows, now = {}, {}
+    local cursor
     for _, c in ipairs(choices) do
-      L:add({ { "  " .. c.key, "VimmuneKey" }, { "  " .. c.label, c.hl } })
+      local l = L:add({ { "  " .. c.key, "VimmuneKey" }, { "  " .. c.label, c.hl } }) + 1
+      rows[l] = c
+      cursor = (not cursor or on and on.key == c.key) and l or cursor
     end
     if q.apart then
       L:add({})
       L:add({ { "  " .. q.apart.key, "VimmuneKey" }, { "  " .. q.apart.label, q.apart.hl } })
     end
-    return L
-  end
-
-  local win
-  local function close()
-    if win and api.nvim_win_is_valid(win) then
-      api.nvim_win_close(win, true)
+    buf = buf or D.buffer("vimmune_confirm", {})
+    for _, c in ipairs(all) do
+      now[c.key] = c
+      vim.keymap.set("n", c.key, function()
+        choose(now[c.key])
+      end, { buffer = buf, nowait = true, silent = true, desc = c.label })
     end
-    win = nil
-  end
-  local function choose(c)
-    if win then
-      close()
-      c.run()
-    end
-  end
-  local cancel = choices[#choices]
-  local maps = {
-    ["<CR>"] = {
-      function()
-        choose(choices[api.nvim_win_get_cursor(win)[1] - first + 1] or choices[1])
-      end,
-      "Choose",
-    },
-    ["<Esc>"] = {
-      function()
-        choose(cancel)
-      end,
-      "Cancel",
-    },
-  }
-  for _, c in ipairs(all) do
-    maps[c.key] = {
-      function()
-        choose(c)
-      end,
-      c.label,
+    D.paint(buf, L)
+    local conf = {
+      relative = "editor",
+      width = width,
+      height = math.min(#L.lines, vim.o.lines - 4),
+      row = math.max(0, math.floor((vim.o.lines - #L.lines) / 2) - 1),
+      col = math.floor((vim.o.columns - width) / 2),
+      title = " " .. q.title .. " ",
+      title_pos = "center",
     }
+    if win then
+      api.nvim_win_set_config(win, conf)
+    else
+      vim.bo[buf].bufhidden = "wipe"
+      win = api.nvim_open_win(buf, true, vim.tbl_extend("error", conf, { style = "minimal", border = "rounded", zindex = 90 }))
+      vim.wo[win].cursorline = true
+      vim.wo[win].winhighlight = "Normal:NormalFloat"
+    end
+    api.nvim_win_set_cursor(win, { cursor, 2 })
   end
-  local buf = D.buffer("vimmune_confirm", maps)
-  vim.bo[buf].bufhidden = "wipe"
-  local L = build()
-  D.paint(buf, L)
-  win = api.nvim_open_win(buf, true, {
-    relative = "editor",
-    width = width,
-    height = #L.lines,
-    row = math.max(0, math.floor((vim.o.lines - #L.lines) / 2) - 1),
-    col = math.floor((vim.o.columns - width) / 2),
-    style = "minimal",
-    border = "rounded",
-    title = " " .. q.title .. " ",
-    title_pos = "center",
-    zindex = 90,
-  })
-  vim.wo[win].cursorline = true
-  vim.wo[win].winhighlight = "Normal:NormalFloat"
-  api.nvim_win_set_cursor(win, { first, 2 })
-  if live then
-    api.nvim_create_autocmd("User", {
-      pattern = "VimmuneStatus",
-      callback = function()
-        if not win then
-          return true
-        end
-        vim.schedule(function()
-          if win and api.nvim_win_is_valid(win) then
-            lines = q.lines()
-            D.paint(buf, build())
-          end
-        end)
-      end,
-    })
-  end
-  -- <CR> only ever reaches the listed choices; the one apart needs its key
+  draw()
+
+  vim.keymap.set("n", "<CR>", function()
+    choose(row())
+  end, { buffer = buf, nowait = true, silent = true, desc = "Choose" })
+  vim.keymap.set("n", "<Esc>", function()
+    choose(now[CANCEL])
+  end, { buffer = buf, nowait = true, silent = true, desc = "Cancel" })
   api.nvim_create_autocmd("CursorMoved", {
     buffer = buf,
     callback = function()
-      local line = win and api.nvim_win_get_cursor(win)[1]
-      if line and (line < first or line > last) then
+      if win and not row() then
+        local first, last = math.huge, 0
+        for l in pairs(rows) do
+          first, last = math.min(first, l), math.max(last, l)
+        end
+        local line = api.nvim_win_get_cursor(win)[1]
         api.nvim_win_set_cursor(win, { math.max(first, math.min(line, last)), 2 })
       end
     end,
   })
+  if ask then
+    api.nvim_create_autocmd("User", {
+      pattern = "VimmuneStatus",
+      callback = function()
+        vim.schedule(function()
+          if win and api.nvim_win_is_valid(win) then
+            draw()
+          end
+        end)
+        return not win
+      end,
+    })
+  end
 end
 
 return M
