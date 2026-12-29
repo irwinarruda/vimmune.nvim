@@ -433,6 +433,12 @@ step("install asks too, for a plugin that is already there", function()
   -- a sync builds what misses its build, and that must not update it
   review.start({ "calm.nvim" }, "update")
   idle()
+  local built
+  respec("tidy.nvim", {
+    build = function()
+      built = at("tidy.nvim")
+    end,
+  })
   lazy.get("tidy.nvim")._.build = true
   command("sync", { show = false })
   answer("s")
@@ -440,7 +446,8 @@ step("install asks too, for a plugin that is already there", function()
     return at("calm.nvim") == fork
   end)
   idle()
-  eq(at("tidy.nvim"), was)
+  eq({ at("tidy.nvim"), built }, { was, was }, "built where it was")
+  respec("tidy.nvim", { build = vim.NIL })
 end)
 
 step("a sync tells lazy's hooks, and opens no window when asked not to", function()
@@ -463,6 +470,26 @@ step("a sync tells lazy's hooks, and opens no window when asked not to", functio
   local head = sh(tmp .. "/up/tidy.nvim", "git", "rev-parse", "HEAD")
   eq(events, { "LazySyncPre " .. was, "LazySync " .. head })
   idle()
+end)
+
+step("lazy's own check waits for the one that runs", function()
+  local order = {}
+  guard.fetch(nil, function()
+    order[#order + 1] = "ours"
+  end)
+  local id = vim.api.nvim_create_autocmd("User", {
+    pattern = "LazyCheckPre",
+    callback = function()
+      order[#order + 1] = "lazy's"
+    end,
+  })
+  command("check", { show = false })
+  wait("both", function()
+    return #order == 2
+  end)
+  vim.api.nvim_del_autocmd(id)
+  eq(order, { "ours", "lazy's" })
+  vim.wait(300)
 end)
 
 step("two checks at once: both get their own answer", function()
@@ -502,6 +529,11 @@ step("a block that is only in the history still holds, and can be released", fun
   release("tidy.nvim", 9)
   check()
   guard.request("update", { "evil.nvim", "tidy.nvim" })
+  -- lazy reloads the specs behind the question, and with them its plugins
+  wait("the question", function()
+    return vim.bo.filetype == "vimmune_confirm"
+  end)
+  require("lazy.core.plugin").load()
   answer("!")
   wait("the other one", function()
     return at("tidy.nvim") == sh(tmp .. "/up/tidy.nvim", "git", "rev-parse", "HEAD")

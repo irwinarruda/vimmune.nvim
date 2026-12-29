@@ -60,7 +60,10 @@ local function full_commit(dir, commit)
   if #commit >= 40 then
     return commit
   end
-  local res = vim.system({ "git", "-C", dir, "rev-parse", "--verify", "--quiet", commit .. "^{commit}" }, { text = true }):wait()
+  local res = vim.system({ "git", "-C", dir, "rev-parse", "--verify", "--quiet", commit .. "^{commit}" }, {
+    text = true,
+    env = { GIT_DIR = dir .. "/.git", GIT_WORK_TREE = dir },
+  }):wait()
   return res.code == 0 and vim.trim(res.stdout) or commit
 end
 
