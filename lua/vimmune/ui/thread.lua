@@ -38,8 +38,9 @@ local function relpath(thread, path)
   if type(path) ~= "string" then
     return path
   end
-  if thread.ws and path:sub(1, #thread.ws + 1) == thread.ws .. "/" then
-    path = path:sub(#thread.ws + 2)
+  if thread.ws then
+    -- anywhere in it: a search reads "pattern in /tmp/…/tree"
+    path = path:gsub(vim.pesc(thread.ws .. "/"), "")
   end
   return (path:gsub("^" .. vim.pesc(vim.env.HOME or "~"), "~"))
 end

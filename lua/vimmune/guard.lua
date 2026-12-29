@@ -98,6 +98,11 @@ end
 
 local frame = 1
 
+-- Anything on its way: a check, an audit of any kind, an install
+local function working()
+  return fetching ~= nil or review.counts().running > 0 or next(status.updating) ~= nil
+end
+
 -- What the "Total: 52 plugins" line says about the updates
 ---@return string text, string hl
 local function headline(split)
@@ -168,8 +173,7 @@ local function draw()
   local text, hl = headline(split)
   -- one light for all of it, on our tab and on the line below: the spinner
   -- while something runs, else the shield in the color of the outcome
-  local running = fetching or #split.busy + #split.moving > 0
-  local light = { running and spin or cfg().ui.icons.shield, hl == "VimmuneDim" and "VimmuneBrand" or hl }
+  local light = { working() and spin or cfg().ui.icons.shield, hl == "VimmuneDim" and "VimmuneBrand" or hl }
   for i, line in ipairs(api.nvim_buf_get_lines(v.buf, 0, 12, false)) do
     for _, button in ipairs(locked and { " Update (U) ", " Sync (S) " } or {}) do
       local from, to = line:find(button, 1, true)
@@ -178,11 +182,13 @@ local function draw()
       end
     end
     local tab = line:find(" Vimmune (", 1, true)
-    -- lazy wraps its tabs without knowing about the icon
-    if tab and api.nvim_strwidth(line) + 3 < api.nvim_win_get_width(v.win) then
-      api.nvim_buf_set_extmark(v.buf, ns, i - 1, tab, {
-        virt_text = { { light[1] .. " ", { "LazyButton", light[2] } } },
-        virt_text_pos = "inline",
+    if tab then
+      -- lazy wraps its tabs without knowing about the icon: with no room for
+      -- two more cells, it takes the gap before the tab
+      local room = api.nvim_strwidth(line) + 2 < api.nvim_win_get_width(v.win)
+      api.nvim_buf_set_extmark(v.buf, ns, i - 1, room and tab or tab - 2, {
+        virt_text = { room and { light[1] .. " ", { "LazyButton", light[2] } } or light },
+        virt_text_pos = room and "inline" or "overlay",
       })
     end
     if line:find("^%s*Total: ") or line:find("^%s*Tasks: ") then
@@ -198,9 +204,7 @@ end
 local timer
 -- Keeps the spinners turning, only while the window is open and something runs
 local function animate()
-  local v = view()
-  local split = v and M.split()
-  local busy = split and (fetching or #split.busy + #split.moving > 0)
+  local busy = view() and working()
   if busy and not timer then
     timer = vim.uv.new_timer()
     timer:start(
