@@ -1,0 +1,479 @@
+-- vimmune inside :Lazy. Three things, all through seams lazy offers:
+--   * `:Lazy update` and `:Lazy sync` (U, u and S in the window, and
+--     `require("lazy").update()`) go through lazy's command table, so that is
+--     where updates wait for their audit
+--   * opening the window starts the audits of what it shows as pending
+--   * the shields are extmarks in vimmune's own namespace, put back every time
+--     lazy redraws its buffer
+local lazy = require("vimmune.lazy")
+local review = require("vimmune.review")
+local status = require("vimmune.status")
+local store = require("vimmune.store")
+
+local M = {}
+
+local api = vim.api
+local ns = api.nvim_create_namespace("vimmune_lazy")
+local original = {} ---@type table<string, fun(opts?: table)>
+local waiting ---@type string[]? updates to install once their audits end
+local tried = {} ---@type table<string, boolean> updates audited on their own once
+local fetching = false
+
+local function cfg()
+  return require("vimmune.config").options
+end
+
+local function plural(n, word)
+  return ("%d %s%s"):format(n, word, n == 1 and "" or "s")
+end
+
+---@return LazyView?
+local function view()
+  local View = package.loaded["lazy.view"]
+  return View and View.visible() and View.view or nil
+end
+
+---@class vimmune.Split
+---@field go string[] may be installed now
+---@field busy string[] audit on its way
+---@field todo string[] nobody looked at them
+---@field held string[] blocked
+---@field moving string[] being installed right now
+---@field total integer all but the moving ones
+
+-- The pending updates by where they stand
+---@param names? string[] only these plugins
+---@return vimmune.Split
+function M.split(names)
+  lazy.ensure()
+  local data = store.read()
+  local ret = { go = {}, busy = {}, todo = {}, held = {}, moving = {}, total = 0 }
+  for _, name in ipairs(names or lazy.names(lazy.updates)) do
+    local u = lazy.updates[name]
+    if u then
+      local s = status.update(u, data)
+      if s.state == "updating" then
+        ret.moving[#ret.moving + 1] = name
+      else
+        local list = s.go and ret.go or s.busy and ret.busy or s.state == "blocked" and ret.held or ret.todo
+        list[#list + 1] = name
+        ret.total = ret.total + 1
+      end
+    end
+  end
+  return ret
+end
+
+-- Why no audit can run on this machine, if that is so
+---@return string?
+local function no_reviewer()
+  local provider = require("vimmune.provider")
+  local id = cfg().provider
+  if not provider.installed(id) then
+    return ("no reviewer: `%s` is not installed"):format(provider.options(id).cmd or id)
+  end
+end
+
+-- Starts the audits nobody asked for yet, once per update and session: one
+-- that failed waits for you instead of failing again on every :Lazy
+local function audit_pending()
+  if not cfg().auto_audit or no_reviewer() then
+    return
+  end
+  local todo = {}
+  for _, name in ipairs(M.split().todo) do
+    local key = name .. lazy.updates[name].to
+    if not tried[key] then
+      tried[key] = true
+      todo[#todo + 1] = name
+    end
+  end
+  if #todo > 0 then
+    review.start(todo, "update")
+  end
+end
+
+-- Shields -------------------------------------------------------------------
+
+local frame = 1
+
+-- What the "Total: 52 plugins" line says about the updates
+local function headline(split)
+  if fetching then
+    return "checking for updates", "VimmuneInfo"
+  elseif #split.moving > 0 then
+    return "updating " .. plural(#split.moving, "plugin"), "VimmuneInfo"
+  elseif split.total == 0 then
+    return nil
+  end
+  local why = #split.busy == 0 and #split.todo > 0 and no_reviewer()
+  if why then
+    return why, "VimmuneWarn"
+  end
+  local parts, hl = {}, "VimmuneOk"
+  local done = #split.go + #split.held
+  if #split.busy > 0 or done > 0 then
+    parts[1] = ("%d/%d updates audited"):format(done, split.total)
+    hl = #split.busy > 0 and "VimmuneInfo" or #split.todo > 0 and "VimmuneWarn" or hl
+  else
+    parts[1], hl = plural(split.total, "update") .. " not audited", "VimmuneWarn"
+  end
+  if #split.held > 0 then
+    parts[#parts + 1] = #split.held .. " blocked"
+    hl = #split.busy == 0 and "VimmuneError" or hl
+  end
+  if waiting then
+    parts[#parts + 1] = "updating when done"
+  elseif #split.busy == 0 and #split.todo > 0 and cfg().lazy_key then
+    parts[#parts + 1] = cfg().lazy_key .. " for details"
+  end
+  return table.concat(parts, " · "), hl
+end
+
+local function draw()
+  local v = view()
+  if not v or not api.nvim_buf_is_valid(v.buf) then
+    return
+  end
+  api.nvim_buf_clear_namespace(v.buf, ns, 0, -1)
+  local spin = require("vimmune.ui.draw").spinner(frame)
+  local data = store.read()
+  for _, loc in ipairs(v.render.locations or {}) do
+    if loc.kind ~= "clean" then
+      local s = status.of(loc.name, data)
+      local line = api.nvim_buf_get_lines(v.buf, loc.from - 1, loc.from, false)[1]
+      local _, col = (line or ""):find(loc.name, 1, true)
+      if col and s.state ~= "none" then
+        -- the shield goes by the name; the words share the right side with
+        -- lazy's own "updates available", which a narrow window can cut
+        api.nvim_buf_set_extmark(v.buf, ns, loc.from - 1, col, {
+          virt_text = { { " " .. (s.icon == "spin" and spin or s.icon), s.hl } },
+          virt_text_pos = "inline",
+        })
+        if s.state ~= "audited" then
+          api.nvim_buf_set_extmark(v.buf, ns, loc.from - 1, 0, {
+            virt_text = { { " " .. s.label, s.hl } },
+            virt_text_pos = "eol",
+            priority = 1, -- before lazy's
+          })
+        end
+      end
+    end
+  end
+
+  local split = M.split()
+  local locked = #split.busy + #split.todo > 0
+  for i, line in ipairs(api.nvim_buf_get_lines(v.buf, 0, 12, false)) do
+    for _, button in ipairs(locked and { " Update (U) ", " Sync (S) " } or {}) do
+      local from, to = line:find(button, 1, true)
+      if from then
+        api.nvim_buf_set_extmark(v.buf, ns, i - 1, from - 1, { end_col = to, hl_group = "VimmuneLocked", priority = 5000 })
+      end
+    end
+    if line:find("^%s*Total: ") or line:find("^%s*Tasks: ") then
+      local text, hl = headline(split)
+      if text then
+        api.nvim_buf_set_extmark(v.buf, ns, i - 1, #line, {
+          virt_text = { { "  " .. cfg().ui.icons.shield .. " ", "VimmuneBrand" }, { text, hl } },
+          virt_text_pos = "inline",
+        })
+      end
+      break
+    end
+  end
+end
+
+local timer
+-- Keeps the spinners turning, only while the window is open and something runs
+local function animate()
+  local v = view()
+  local split = v and M.split()
+  local busy = split and (fetching or #split.busy + #split.moving > 0)
+  if busy and not timer then
+    timer = vim.uv.new_timer()
+    timer:start(
+      100,
+      100,
+      vim.schedule_wrap(function()
+        frame = frame + 1
+        draw()
+        animate()
+      end)
+    )
+  elseif not busy and timer then
+    timer:stop()
+    timer:close()
+    timer = nil
+  end
+end
+
+local function redraw()
+  draw()
+  animate()
+end
+
+-- lazy rewrites its whole buffer on every update, which drops our marks. The
+-- on_lines callback runs inside that rewrite, so there is no frame without them.
+local function attach()
+  local v = view()
+  if not v or vim.b[v.buf].vimmune then
+    return
+  end
+  vim.b[v.buf].vimmune = true
+  api.nvim_buf_attach(v.buf, false, {
+    on_lines = function()
+      draw()
+    end,
+  })
+  lazy.refresh()
+  audit_pending()
+  redraw()
+end
+
+-- Guard ---------------------------------------------------------------------
+
+local function show()
+  require("lazy.view").show("update")
+end
+
+-- Sync also cleans and installs; both happen before its updates go in
+local function before(kind, fn)
+  if kind ~= "sync" then
+    return fn()
+  end
+  local Manage = require("lazy.manage")
+  Manage.clean({ show = false }):wait(function()
+    Manage.install({ show = false }):wait(vim.schedule_wrap(fn))
+  end)
+end
+
+-- Installs what is safe as soon as the audits it waits for are over
+local function settle()
+  if not waiting then
+    return
+  end
+  local split = M.split(waiting)
+  if #split.busy > 0 then
+    return
+  end
+  waiting = nil
+  local note = {}
+  if #split.held > 0 then
+    note[1] = #split.held .. " blocked"
+  end
+  if #split.todo > 0 then
+    note[#note + 1] = #split.todo .. " without a verdict"
+  end
+  review.install(split.go, #note > 0 and (table.concat(note, ", ") .. ": press A in :Lazy for details.") or nil)
+end
+
+-- Installs what passes once every pending audit is over
+---@param names? string[]
+function M.install_when_done(names)
+  local split = M.split(names)
+  waiting = vim.list_extend(vim.list_extend(vim.list_slice(split.busy), split.todo), split.go)
+  settle()
+end
+
+-- An update was asked for, from :Lazy or from vimmune. Goes ahead when every
+-- update has its verdict; asks first when some don't.
+---@param kind "update"|"sync"
+---@param names? string[] only these plugins
+---@param opts? table lazy's own options, to hand the command back to it
+---@param fetched? boolean
+function M.request(kind, names, opts, fetched)
+  local split = M.split(names)
+  if split.total == #split.held and #split.moving > 0 then
+    return vim.notify("vimmune: that update is already running")
+  end
+  if split.total == #split.held and not fetched then
+    -- nothing known to install: look upstream first, like lazy's update does
+    fetching = true
+    redraw()
+    return lazy.check(function()
+      fetching = false
+      M.request(kind, names, opts, true)
+      redraw()
+    end, names and vim.tbl_map(lazy.get, names))
+  end
+
+  local function install(list)
+    before(kind, function()
+      review.install(list)
+    end)
+  end
+  if #split.busy + #split.todo == 0 then
+    if #split.go == 0 then
+      local failed = 0
+      for name in pairs(lazy.installed) do
+        local plugin = lazy.get(name)
+        failed = failed + (plugin and require("lazy.core.plugin").has_errors(plugin) and 1 or 0)
+      end
+      vim.notify(
+        failed > 0 and ("vimmune: could not check %s for updates"):format(plural(failed, "plugin"))
+          or #split.held > 0 and ("vimmune: nothing to update, %s blocked"):format(plural(#split.held, "update"))
+          or "vimmune: everything is up to date",
+        failed > 0 and vim.log.levels.WARN or vim.log.levels.INFO
+      )
+    end
+    return install(split.go)
+  end
+
+  local missing = vim.list_extend(vim.list_slice(split.todo), split.busy)
+  local why = #split.todo > 0 and no_reviewer()
+  -- built again as verdicts land behind the question
+  local function lines()
+    local ret = {}
+    for i, name in ipairs(missing) do
+      if i > 6 then
+        ret[#ret + 1] = { { ("  … %d more"):format(#missing - 6), "VimmuneDim" } }
+        break
+      end
+      local s = lazy.updates[name] and status.update(lazy.updates[name]) or status.package(name)
+      ret[#ret + 1] = { { "  " .. name }, { "  " .. s.label, s.hl } }
+    end
+    if why then
+      ret[#ret + 1] = { { "  " .. why, "VimmuneWarn" } }
+    end
+    return ret
+  end
+  local choices = {
+    why and {
+      key = "m",
+      label = "Pick another reviewer",
+      run = function()
+        require("vimmune.ui.picker").open()
+      end,
+    } or {
+      key = "a",
+      label = #split.todo > 0 and "Audit, then update what passes" or "Update what passes when the audits end",
+      run = function()
+        before(kind, function()
+          review.start(M.split(names).todo, "update")
+          M.install_when_done(names)
+          redraw()
+        end)
+      end,
+    },
+  }
+  if #split.go > 0 then
+    choices[#choices + 1] = {
+      key = "s",
+      label = ("Update the %d that passed now"):format(#split.go),
+      run = function()
+        install(split.go)
+      end,
+    }
+  end
+  if waiting then
+    choices[#choices + 1] = {
+      key = "c",
+      label = "Do not update when the audits end",
+      run = function()
+        waiting = nil
+        redraw()
+      end,
+    }
+  end
+  require("vimmune.ui.confirm").open({
+    title = ("%d of %s not audited yet"):format(#missing, plural(split.total, "update")),
+    lines = lines,
+    choices = choices,
+    -- skips the whole point of vimmune, so it is never next to the default
+    apart = {
+      key = "!",
+      label = "Update without the audit",
+      hl = "VimmuneWarn",
+      run = function()
+        waiting = nil
+        original[kind](opts or (names and { plugins = vim.tbl_map(lazy.get, names) }))
+      end,
+    },
+  })
+end
+
+---@param plugins? (string|LazyPlugin)[]
+---@return string[]?
+local function names_of(plugins)
+  return plugins and vim.tbl_map(function(p)
+    return type(p) == "string" and p or p.name
+  end, vim.tbl_values(plugins)) or nil
+end
+
+-- Setup ---------------------------------------------------------------------
+
+-- Adds "Audit (<key>)" next to Update in :Lazy, and `:Lazy audit`. The window
+-- binds its keys when it opens, so this has to run before that.
+local function add_button(key)
+  require("lazy.view.config").commands.audit = {
+    id = 3.5, -- the header sorts by id: right after Update (3)
+    button = true,
+    plugins = true,
+    key = key,
+    desc = "Open vimmune: what the audits found, and every plugin you can audit",
+  }
+  require("lazy.view.commands").commands.audit = function(opts)
+    if opts and opts.plugins then
+      return require("vimmune").audit(names_of(opts.plugins))
+    end
+    local v = view()
+    local plugin = v and v.render:get_plugin()
+    require("vimmune.ui").hub({ focus = plugin and plugin.name })
+  end
+end
+
+function M.setup()
+  if not pcall(require, "lazy.view.config") then
+    return
+  end
+  if cfg().lazy_key then
+    add_button(cfg().lazy_key)
+  end
+  if not cfg().guard then
+    return
+  end
+  local commands = require("lazy.view.commands").commands
+  for _, kind in ipairs({ "update", "sync" }) do
+    if not original[kind] then
+      original[kind] = commands[kind]
+      commands[kind] = function(opts)
+        -- scripts can't answer a question, so they get lazy's own command;
+        -- pins still hold there through vimmune.spec
+        if #api.nvim_list_uis() == 0 then
+          return original[kind](opts)
+        end
+        show()
+        M.request(kind, names_of(opts and opts.plugins), opts)
+      end
+    end
+  end
+
+  local group = api.nvim_create_augroup("vimmune_guard", { clear = true })
+  api.nvim_create_autocmd("FileType", {
+    group = group,
+    pattern = "lazy",
+    callback = vim.schedule_wrap(attach),
+  })
+  api.nvim_create_autocmd("User", {
+    group = group,
+    pattern = { "LazyCheck", "LazyUpdate", "LazySync", "LazyInstall", "LazyClean", "LazyRestore", "LazyLog" },
+    callback = vim.schedule_wrap(function()
+      lazy.refresh()
+      if view() then
+        audit_pending()
+      end
+      status.changed()
+    end),
+  })
+  api.nvim_create_autocmd("User", {
+    group = group,
+    pattern = "VimmuneStatus",
+    callback = vim.schedule_wrap(function()
+      settle()
+      redraw()
+    end),
+  })
+  attach() -- :Lazy may be open already
+end
+
+return M

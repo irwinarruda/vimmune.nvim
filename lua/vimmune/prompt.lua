@@ -81,114 +81,103 @@ local function build_value(plugin)
   return tostring(b)
 end
 
----@param updates vimmune.Update[]
----@param pinned table<string, table> vimmune.json pinned entries
+---@param u vimmune.Update
+---@param ws string the review workspace
 ---@param budget integer bytes of diff to inline
-function M.audit(updates, pinned, budget)
+---@param earlier? table vimmune.json entry of an audit that blocked an earlier commit
+function M.update(u, ws, budget, earlier)
+  local p = u.plugin
+  local base = ws .. "/" .. u.name
   local out = {
-    ("# Audit %d pending plugin update%s"):format(#updates, #updates == 1 and "" or "s"),
+    "# Audit a pending plugin update",
     "",
-    "These updates are about to be installed. For each plugin, decide whether the change from the installed commit to the new commit is safe to install.",
+    "This update is about to be installed. Decide whether the change from the installed commit to the new commit is safe to install.",
     "",
-    "Your working directory has one folder per plugin:",
-    "- `<plugin>/update.diff`: the full diff from the installed commit to the new one",
-    "- `<plugin>/tree/`: every file of the new commit",
+    ("- `%s/update.diff`: the full diff from the installed commit to the new one"):format(base),
+    ("- `%s/tree/`: every file of the new commit"):format(base),
+    ("- `%s/files.txt`: the list of those files"):format(base),
     "",
     "Start from the diff, and open files in `tree/` when you need context. Look hardest at code that runs: `plugin/`, `lua/`, `ftplugin/`, `after/`, `autoload/`, build files, and anything a build step runs.",
+    "",
+    "## " .. u.name,
+    "- Source: " .. tostring(p.url),
+    ("- Installed %s → new %s%s"):format(short(u.from), short(u.to), u.branch and (" on " .. u.branch) or ""),
+    "- Build step: " .. build_value(p),
   }
-  local used = 0
-  for _, u in ipairs(updates) do
-    local p = u.plugin
-    out[#out + 1] = ""
-    out[#out + 1] = "## " .. u.name
-    out[#out + 1] = "- Source: " .. tostring(p.url)
-    out[#out + 1] = ("- Installed %s → new %s%s"):format(short(u.from), short(u.to), u.branch and (" on " .. u.branch) or "")
-    out[#out + 1] = "- Build step: " .. build_value(p)
-    if u.pinned and pinned[u.name] then
-      local e = pinned[u.name]
-      out[#out + 1] = ("- An earlier audit blocked %s: %s Check whether that problem is still there."):format(
-        short(e.blocked),
-        e.summary or "no reason recorded."
-      )
+  if earlier then
+    out[#out + 1] = ("- An earlier audit blocked %s: %s Check whether that problem is still there."):format(
+      short(earlier.blocked),
+      earlier.summary or "no reason recorded."
+    )
+  end
+  if u.rewritten then
+    out[#out + 1] = "- Upstream rewrote history: the new commit does not descend from the installed one."
+  end
+  out[#out + 1] = ("- Commits (%d):"):format(#(u.commits or {}))
+  for i, c in ipairs(u.commits or {}) do
+    if i > 30 then
+      out[#out + 1] = ("  - … %d more"):format(#u.commits - 30)
+      break
     end
-    if u.rewritten then
-      out[#out + 1] = "- Upstream rewrote history: the new commit does not descend from the installed one."
+    out[#out + 1] = ("  - %s %s %s <%s>: %s"):format(c.short, c.date, c.author, c.email, c.subject)
+  end
+  local code, other, binary = file_summary(u.files)
+  out[#out + 1] = ("- Changed: +%d −%d in %d files"):format(u.adds or 0, u.dels or 0, #(u.files or {}))
+  if #code > 0 then
+    out[#out + 1] = "  - code: " .. table.concat(vim.list_slice(code, 1, 40), ", ") .. (#code > 40 and ", …" or "")
+  end
+  if other > 0 then
+    out[#out + 1] = ("  - %d docs, tests or data files"):format(other)
+  end
+  if #binary > 0 then
+    out[#out + 1] = "  - binary: " .. table.concat(binary, ", ")
+  end
+  if u.signals and #u.signals > 0 then
+    out[#out + 1] = "- Pattern scan hits (weak hints, most are benign; verify each):"
+    vim.list_extend(out, signal_lines(u.signals, 25))
+  end
+  if not u.tree then
+    out[#out + 1] = "- The new tree could not be extracted; rely on the diff."
+  end
+  local size = #(u.diff or "")
+  if size > 0 and size <= budget then
+    -- a fence longer than any backtick run inside the diff
+    local longest = 2
+    for run in u.diff:gmatch("`+") do
+      longest = math.max(longest, #run)
     end
-    out[#out + 1] = ("- Commits (%d):"):format(#(u.commits or {}))
-    for i, c in ipairs(u.commits or {}) do
-      if i > 30 then
-        out[#out + 1] = ("  - … %d more"):format(#u.commits - 30)
-        break
-      end
-      out[#out + 1] = ("  - %s %s %s <%s>: %s"):format(c.short, c.date, c.author, c.email, c.subject)
-    end
-    local code, other, binary = file_summary(u.files)
-    out[#out + 1] = ("- Changed: +%d −%d in %d files"):format(u.adds or 0, u.dels or 0, #(u.files or {}))
-    if #code > 0 then
-      out[#out + 1] = "  - code: " .. table.concat(vim.list_slice(code, 1, 40), ", ") .. (#code > 40 and ", …" or "")
-    end
-    if other > 0 then
-      out[#out + 1] = ("  - %d docs, tests or data files"):format(other)
-    end
-    if #binary > 0 then
-      out[#out + 1] = "  - binary: " .. table.concat(binary, ", ")
-    end
-    if u.signals and #u.signals > 0 then
-      out[#out + 1] = "- Pattern scan hits (weak hints, most are benign; verify each):"
-      vim.list_extend(out, signal_lines(u.signals, 25))
-    end
-    if not u.tree then
-      out[#out + 1] = "- The new tree could not be extracted; rely on the diff."
-    end
-    local size = #(u.diff or "")
-    if size > 0 and used + size <= budget then
-      used = used + size
-      -- a fence longer than any backtick run inside the diff
-      local longest = 2
-      for run in u.diff:gmatch("`+") do
-        longest = math.max(longest, #run)
-      end
-      local fence = string.rep("`", longest + 1)
-      out[#out + 1] = ""
-      out[#out + 1] = fence .. "diff"
-      out[#out + 1] = (u.diff:gsub("\n$", ""))
-      out[#out + 1] = fence
-    elseif size > 0 then
-      out[#out + 1] = ("- The diff is %d KB; read `%s/update.diff`."):format(math.ceil(size / 1024), u.name)
-    end
+    local fence = string.rep("`", longest + 1)
+    vim.list_extend(out, { "", fence .. "diff", (u.diff:gsub("\n$", "")), fence })
+  elseif size > 0 then
+    out[#out + 1] = ("- The diff is %d KB; read `%s/update.diff`."):format(math.ceil(size / 1024), base)
   end
   out[#out + 1] = ""
-  out[#out + 1] = "End with the vimmune verdict block covering: " .. table.concat(vim.tbl_map(function(u)
-    return u.name
-  end, updates), ", ") .. "."
+  out[#out + 1] = "End with the vimmune verdict block with one entry for " .. u.name .. "."
   return table.concat(out, "\n")
 end
 
----@param name string
 ---@param plugin LazyPlugin
+---@param commit? string
 ---@param inv vimmune.Inventory
 ---@param reason? string why its update was blocked
-function M.scan(name, plugin, inv, reason)
-  local info = require("lazy.manage.git").info(plugin.dir)
+function M.package(plugin, commit, inv, reason)
+  local name = plugin.name
   local out = {
-    "# Deep scan the installed package " .. name,
+    "# Audit an installed package",
     "",
-    reason and ("Its update was blocked: " .. reason) or "The user asked for a full scan of this package.",
+    reason and ("Its update was blocked: " .. reason) or "The user asked for a full audit of this package.",
     "",
-    ("Now check the version installed right now, at `%s` (commit %s). This is a whole-package scan, not a diff: look at everything Neovim loads (`plugin/`, `lua/`, `ftplugin/`, `after/`, `autoload/`, `colors/`), build outputs and binaries that git does not track, and scripts."):format(
+    ("Check the version installed right now, at `%s` (commit %s). This is a whole-package audit, not a diff: look at everything Neovim loads (`plugin/`, `lua/`, `ftplugin/`, `after/`, `autoload/`, `colors/`), build outputs and binaries that git does not track, and scripts."):format(
       plugin.dir,
-      short(info and info.commit)
+      short(commit)
     ),
     "",
-    "The question: is the installed package itself malicious, or does it do something forbidden on this machine? approve keeps it installed. block uninstalls it.",
+    "The question: is the installed package itself malicious, or does it do something forbidden on this machine? approve keeps it installed. block quarantines it.",
     "",
+    "## " .. name,
     ("- Source: %s"):format(tostring(plugin.url)),
     ("- Build step: %s"):format(build_value(plugin)),
-    ("- Files: %d tracked by git, %d on disk but untracked. Full list: `%s/inventory.txt`"):format(
-      #inv.tracked,
-      #inv.untracked,
-      name
-    ),
+    ("- Files: %d tracked by git, %d on disk but untracked. Full list: `%s`"):format(#inv.tracked, #inv.untracked, inv.path),
   }
   if #inv.untracked > 0 then
     out[#out + 1] = "- Untracked files: " .. table.concat(vim.list_slice(inv.untracked, 1, 30), ", ") .. (#inv.untracked > 30 and ", …" or "")
@@ -199,6 +188,26 @@ function M.scan(name, plugin, inv, reason)
   end
   out[#out + 1] = ""
   out[#out + 1] = "End with the vimmune verdict block with one entry for " .. name .. "."
+  return table.concat(out, "\n")
+end
+
+-- A follow-up question. The session that did the audit is gone by then (or
+-- was in another Neovim), so the new one gets the conversation so far.
+---@param thread vimmune.Thread
+---@param question string
+function M.followup(thread, question)
+  local out = {
+    "You audited the Neovim plugin " .. thread.name .. " earlier. The conversation so far is below; the user now has a question about it.",
+    "Answer the question directly and briefly. Read files again if you need to. Do not write a verdict block.",
+  }
+  for _, item in ipairs(thread.items) do
+    if item.kind == "request" then
+      vim.list_extend(out, { "", "<request>", item.text, "</request>" })
+    elseif item.kind == "message" then
+      vim.list_extend(out, { "", "<your_reply>", item.text, "</your_reply>" })
+    end
+  end
+  vim.list_extend(out, { "", "# Question", "", question })
   return table.concat(out, "\n")
 end
 

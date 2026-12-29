@@ -1,28 +1,31 @@
--- The review workspace: a folder in Neovim's cache that the reviewer works in.
--- An audit gets, per plugin, the update's diff and a snapshot of the new
--- commit; a deep scan gets an inventory of what is on disk. The reviewer can
--- read these and nothing it reads can change your plugins.
+-- The review workspace: a folder in Neovim's cache that one reviewer works in.
+-- An update gets its diff and a snapshot of the new commit; a whole package
+-- gets an inventory of what is on disk. The reviewer can read these and
+-- nothing it reads can change your plugins.
 local git = require("vimmune.git")
 local heuristics = require("vimmune.heuristics")
 
 local M = {}
 
-local KEEP = 5
+local KEEP = 20
 
 function M.root()
   return vim.fn.stdpath("cache") .. "/vimmune"
 end
 
----@param kind string
-function M.create(kind)
+---@param id string
+---@param in_use table<string, boolean> workspaces of audits still running
+function M.create(id, in_use)
   local root = M.root()
   vim.fn.mkdir(root, "p")
   local dirs = vim.fn.glob(root .. "/*", false, true)
   table.sort(dirs)
   for i = 1, #dirs - KEEP + 1 do
-    vim.fn.delete(dirs[i], "rf")
+    if not in_use[dirs[i]] then
+      vim.fn.delete(dirs[i], "rf")
+    end
   end
-  local dir = ("%s/%s-%s-%04d"):format(root, os.date("%Y%m%d-%H%M%S"), kind, math.random(0, 9999))
+  local dir = root .. "/" .. id
   vim.fn.mkdir(dir, "p")
   return dir
 end
@@ -42,7 +45,7 @@ function M.prepare_update(ws, u, cb)
   local dir = u.plugin.dir
   local base = ws .. "/" .. u.name
   vim.fn.mkdir(base, "p")
-  local pending = 5
+  local pending = 6
   local function done()
     pending = pending - 1
     if pending > 0 then
@@ -93,6 +96,11 @@ function M.prepare_update(ws, u, cb)
   git.snapshot(dir, u.to, base .. "/tree", function(ok, err)
     u.tree = ok and (base .. "/tree") or nil
     u.tree_error = not ok and err or nil
+    done()
+  end)
+  -- not every reviewer has a tool to list folders
+  git.tree(dir, u.to, function(files)
+    write(base .. "/files.txt", table.concat(files, "\n") .. "\n")
     done()
   end)
 end

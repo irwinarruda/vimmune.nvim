@@ -3,15 +3,15 @@
 ==============================================================================
 CONTENTS                                                    *vimmune-contents*
 
-  1. Introduction ............................ |vimmune-intro|
-  2. Setup ................................... |vimmune-setup|
-  3. Audit flow .............................. |vimmune-flow|
-  4. Thread view ............................. |vimmune-view|
-  5. Commands ................................ |vimmune-commands|
-  6. Security file ........................... |vimmune-file|
-  7. Providers ............................... |vimmune-providers|
-  8. Configuration ........................... |vimmune-config|
-  9. Limits .................................. |vimmune-limits|
+  1. Introduction ......................... |vimmune-intro|
+  2. Setup ................................ |vimmune-setup|
+  3. In :Lazy ............................. |vimmune-lazy|
+  4. The window ........................... |vimmune-view|
+  5. Commands ............................. |vimmune-commands|
+  6. Security file ........................ |vimmune-file|
+  7. Providers ............................ |vimmune-providers|
+  8. Configuration ........................ |vimmune-config|
+  9. Limits ............................... |vimmune-limits|
 
 ==============================================================================
 1. INTRODUCTION                                                *vimmune-intro*
@@ -23,13 +23,14 @@ sending your data anywhere, telemetry that is not strictly opt-in,
 persistence, destructive file operations, obfuscation, rewritten history and
 text written to fool AI reviewers. It does not hunt bugs or style.
 
-It adds one button to |:Lazy|: Audit (A), right after Update.
+You stay in |:Lazy|: its updates wait for their audit, and every audited
+plugin carries a shield.
 
 ==============================================================================
 2. SETUP                                                       *vimmune-setup*
 
-Requires Neovim 0.10+, lazy.nvim, git, and `claude` or `codex` on your PATH
-and logged in. >lua
+Requires Neovim 0.10+, lazy.nvim, git, a Nerd Font for the shields, and
+`claude`, `codex` or `agy` on your PATH and logged in. >lua
 
   {
     "irwinarruda/vimmune.nvim",
@@ -47,52 +48,78 @@ running session, but lazy will not enforce them after a restart.
 Run `:checkhealth vimmune` to verify the setup and the providers.
 
 ==============================================================================
-3. AUDIT FLOW                                                   *vimmune-flow*
+3. IN :LAZY                                                     *vimmune-lazy*
 
-1. lazy's check fetches, and vimmune lists every git plugin whose installed
-   commit differs from the one lazy would update to.
-2. For each update it writes a workspace: the diff, a snapshot of the new
-   commit, the commits, and a pattern scan for red flags.
-3. One AI thread reviews all updates and ends with a verdict per plugin.
-4. Approved updates are installed at exactly the reviewed commit. Blocked
-   updates are pinned in the security file.
-5. On a blocked plugin, `s` deep-scans the version you have installed. If it
-   is malicious too, vimmune quarantines and uninstalls it.
+Opening |:Lazy| audits the updates it shows, each with its own reviewer. The
+shield by a plugin's name, and the words at the end of its line, say where it
+stands: queued, auditing, passed, blocked, failed, or released by you.
 
-No verdict means nothing changes: approved is the only path to an install.
-A pinned plugin is reviewed again once upstream moves past the blocked
-commit.
+Update (U, u), Sync (S) and `:Lazy update` look locked while an audit is
+missing. Pressed anyway, they ask:
+
+  a   update what passes when the audits end
+  s   update what passed already
+  c   (when an update is waiting) do not update when the audits end
+  !   update without the audit
+  q   cancel
+
+What passes is installed at exactly the audited commit. A blocked update is
+pinned in the security file, and audited again once upstream moves past it. No
+verdict means nothing changes. If you updated with `!` and the audit blocks
+something later, vimmune says so, and `X` in its window puts the previous
+version back.
+
+Audit (A) opens the window on the plugin under the cursor.
 
 ==============================================================================
-4. THREAD VIEW                                                  *vimmune-view*
+4. THE WINDOW                                                   *vimmune-view*
 
-The float shows the updates, then the thread: your request, the reviewer's
-thinking, every tool call with its output, its reply, and the verdicts.
+Pending updates on top, every other installed plugin below, past audits in
+the second tab.
 
-  <Tab> za <CR>  fold or unfold the block or plugin under the cursor
-  zM / zR        fold / unfold every block
-  ]] / [[        next / previous block
-  i              ask the reviewer a follow-up question
-  s              deep-scan the installed version of the plugin under cursor
-  a              install the approved updates (when auto_update is off)
-  d              open the diff of the update under the cursor
-  r              run the audit again
-  m              choose the provider, model and effort (|vimmune-model|)
-  <C-c>          stop the review
-  q <Esc>        close; the review keeps running and |:Vimmune| reopens it
-  ?              list these keys
+  <CR>          open the audit's thread, live or finished
+  <Tab>         unfold the verdict in place
+  a             audit: the update if there is one, else the whole package
+  s             audit the version you have installed
+  A             audit every update without a verdict
+  u / U         update this one / everything
+  <Space>       select; `a`, `s` and `u` then act on the selection
+  V             select lines, then `a`, `s` or `u`
+  *             select the whole section, or none of it
+  <C-c>         stop the audit under the cursor
+  d             open the diff
+  R             release a blocked or quarantined plugin
+  X             uninstall a malicious package, or undo a blocked update
+  C             check for updates
+  m             pick the model (|vimmune-model|)
+  1 2 gt gT     plugins, history
+  q             close; audits keep running
+  ?             list these keys
+
+A thread opens on its verdict, followed by what the reviewer was asked, read,
+thought and answered.
+
+  i             ask the reviewer a question, on any audit however old
+  r             audit again
+  <Tab> <CR>    fold or unfold the block under the cursor
+  zM / zR       fold / unfold every block
+  ]] / [[       next / previous block
+  q             back to the list
 
 ==============================================================================
 5. COMMANDS                                                 *vimmune-commands*
 
                                                                     *:Vimmune*
-:Vimmune                  Reopen the last review, or start an audit.
-:Vimmune audit            Audit pending updates. Same as `:Lazy audit` and
-                          the Audit (A) button.
-:Vimmune scan {plugin}    Deep-scan an installed package.
-:Vimmune release {plugin} Undo a pin or a quarantine.
-:Vimmune model            Choose the provider, model and effort for the
-                          next reviews (|vimmune-model|).
+:Vimmune                  Open the window.
+:Vimmune audit [plugin]   Fetch, then audit pending updates: all of them, or
+                          the plugins named.
+:Vimmune scan {plugin}    Audit a whole installed package. If it is
+                          malicious it is quarantined and uninstalled.
+:Vimmune history          Past audits.
+:Vimmune release {plugin} Undo a block or a quarantine.
+:Vimmune model            Pick the model for the next audits
+                          (|vimmune-model|).
+:Lazy audit [plugin]      The Audit button, or audit the updates named.
 
 ==============================================================================
 6. SECURITY FILE                                                *vimmune-file*
@@ -104,29 +131,42 @@ config. Set |g:vimmune_lockfile| before lazy loads to move it.
 `pinned`       blocked updates: the commit kept, the commit blocked, risk,
                summary, findings, provider, model and date.
 `quarantined`  packages whose installed copy was found malicious.
+`allowed`      blocked commits you released by hand.
+
+The audits themselves stay on this machine, in
+`stdpath("state")/vimmune/history` (the last 300).
 
 ==============================================================================
 7. PROVIDERS                                               *vimmune-providers*
 
-Each provider is an adapter with the same contract (start a session, send a
-turn, interrupt, stop) that turns its CLI's stream into one set of events.
-The thread and the view only see those events.
+Each provider uses the login its CLI already has.
 
 claude   `claude -p` in stream-json mode. Tools limited to Read, Grep and
          Glob in restricted mode; no MCP servers, hooks or CLAUDE.md. Reads
-         only the review workspace and the plugins under review.
+         only the workspace and the plugin under review.
 codex    `codex app-server` over JSON-RPC. Read-only sandbox without
          network, approvals never asked, web search off, apps, plugins,
          memories and hooks disabled. Without a configured model it uses the
          account's default.
+agy      Antigravity in stream-json mode, as a custom agent whose only file
+         tool is `read_file`; commands, writes and web are also denied by
+         rule. Reads the workspace, the plugin and the temp folder.
 
                                                                *vimmune-model*
-Model picker: `m` in the thread view or `:Vimmune model`. One list holds
-every model of both providers, fetched live from each CLI, then the effort
-levels the chosen model accepts. The choice is saved per machine in
-`stdpath("state")/vimmune/selection.json` and wins over the config until the
-next pick. Picking while a review runs restarts it on the new model; after it
-finished, the next review uses it and `r` runs the audit again.
+Model picker: `m` or `:Vimmune model`. Providers on the left with your
+favorites first, models in the middle, reasoning effort on the right, all
+fetched live from each CLI.
+
+  j k 1-9       move, or pick by number
+  <Tab>         next provider
+  h l           between models and reasoning
+  /             search every provider
+  f             star a model
+  <CR>          use it
+
+The choice applies to the next audits, is saved per machine in
+`stdpath("state")/vimmune/selection.json`, and wins over the config until the
+next pick.
 
 ==============================================================================
 8. CONFIGURATION                                              *vimmune-config*
@@ -140,26 +180,42 @@ Defaults (the model picker's choice wins over `provider`, `model` and
       claude = { cmd = "claude", model = nil, effort = "high" },
       codex = { cmd = "codex", model = nil, effort = "high",
                 summary = "detailed" },
+      agy = { cmd = "agy", model = nil, effort = nil },
     },
-    lazy_key = "A",        -- false leaves :Lazy alone
-    auto_update = true,    -- install approved updates when the audit ends
-    auto_uninstall = true, -- uninstall a package a deep scan finds malicious
+    guard = true,          -- shields in :Lazy, updates wait for their audit
+    auto_audit = true,     -- audit what :Lazy shows; false waits for you
+    parallel = 3,          -- audits running at the same time
+    lazy_key = "A",        -- key of the Audit button; false adds none
+    auto_update = false,   -- install what passes when `:Vimmune audit` ends
+    auto_uninstall = true, -- uninstall the package you scanned if malicious
     inline_diff_kb = 96,   -- larger diffs are read from the workspace
     ui = {
       size = { width = 0.86, height = 0.86 },
       border = "rounded",
       thinking = "auto",   -- "auto", "open" or "closed"
+      icons = { shield = "󰒘", ok = "󰕥", open = "󰒙", alert = "󰻌",
+                wait = "◌", failed = "✗" },
     },
   }
 <
+                                                               *VimmuneStatus*
+`User VimmuneStatus` fires whenever an audit starts, ends or changes a
+verdict.
+
 ==============================================================================
 9. LIMITS                                                     *vimmune-limits*
 
 - An AI review lowers the risk; it does not remove it. The pattern scan's
   hits stay on screen whatever the verdict says.
+- Audits use your CLI's quota, and with `auto_audit` they start when |:Lazy|
+  shows pending updates. A commit is only audited once.
+- Only updates wait. First installs, `:Lazy restore` and headless runs go
+  through without an audit; blocks already in the security file still hold in
+  headless updates.
+- agy keeps every conversation in its own history.
 - The build step of an approved update runs as part of the update.
-- Uninstalling does not unload code that already ran: restart Neovim after a
-  quarantine.
+- Uninstalling or going back does not unload code that already ran: restart
+  Neovim.
 - On a brand-new machine lazy installs everything before it reads
   `vimmune.spec`, so a quarantined plugin can be installed once and is
   disabled on the next spec load. Remove quarantined plugins from your

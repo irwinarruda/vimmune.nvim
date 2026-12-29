@@ -1,6 +1,6 @@
--- A review thread: the timeline the UI draws. It folds canonical provider
--- events (see vimmune.provider) into items, and keeps what the review needs
--- around them: the updates under review, verdicts, phase and token usage.
+-- One audit of one plugin: the timeline the UI draws. It folds canonical
+-- provider events (see vimmune.provider) into items, and keeps what the audit
+-- needs around them: the update, the verdict, phase and token usage.
 local uv = vim.uv
 
 ---@class vimmune.Item
@@ -18,24 +18,26 @@ local uv = vim.uv
 ---@field open? boolean nil follows the defaults, true/false once toggled
 
 ---@class vimmune.Turn
----@field purpose "audit"|"scan"|"chat"
----@field target? string plugin of a deep scan
+---@field purpose "audit"|"chat"
 ---@field retried? boolean
 ---@field state? "completed"|"failed"|"interrupted"
 ---@field items vimmune.Item[]
 
 ---@class vimmune.Thread
----@field kind "audit"|"scan"
+---@field id string
+---@field name string the plugin
+---@field kind "update"|"package" the step between two commits, or everything installed
 ---@field provider string
 ---@field model? string
----@field status "preparing"|"running"|"idle"|"stopped"|"failed"
+---@field status "queued"|"preparing"|"running"|"idle"|"stopped"|"failed"
 ---@field phase? string
 ---@field items vimmune.Item[]
 ---@field turn? vimmune.Turn the running turn
----@field updates vimmune.Update[]
----@field verdicts table<string, vimmune.Verdict>
----@field scans table<string, vimmune.Verdict>
----@field state table<string, string> per-plugin state for the UI
+---@field update? vimmune.Update
+---@field commit? string the commit under audit
+---@field signals? vimmune.Signal[] pattern scan hits
+---@field verdict? vimmune.Verdict
+---@field time integer when it was asked for
 ---@field usage {context?: integer, output: integer}
 ---@field cost? number
 ---@field session? vimmune.Session
@@ -46,21 +48,62 @@ Thread.__index = Thread
 local seq = 0
 
 ---@return vimmune.Thread
-function Thread.new(kind, provider)
+function Thread.new(kind, name, provider)
+  seq = seq + 1
   return setmetatable({
+    -- sorts by time, and stays unique across Neovims started the same second
+    id = ("%s-%s-%d-%d"):format(os.date("%Y%m%d-%H%M%S"), name:gsub("[^%w._-]", "_"), uv.os_getpid(), seq),
     kind = kind,
+    name = name,
     provider = provider,
-    status = "preparing",
+    status = "queued",
     items = {},
     by_id = {},
-    updates = {},
-    verdicts = {},
-    scans = {},
-    state = {},
     usage = { output = 0 },
+    time = os.time(),
     started = uv.now(),
     listeners = {},
   }, Thread)
+end
+
+-- A finished audit read back from history
+---@param entry vimmune.Entry
+---@param body table
+---@return vimmune.Thread
+function Thread.restore(entry, body)
+  local self = Thread.new(entry.kind, entry.name, entry.provider)
+  self.id, self.time = entry.id, entry.time
+  self.status = body.status or "idle"
+  self.model, self.cost, self.commit = entry.model, entry.cost, entry.to
+  self.options = { model = entry.model, effort = entry.effort }
+  self.usage = body.usage or self.usage
+  self.ws = body.ws
+  self.signals = body.signals
+  if entry.kind == "update" then
+    self.update = {
+      name = entry.name,
+      from = entry.from,
+      to = entry.to,
+      commits = body.commits,
+      adds = body.adds,
+      dels = body.dels,
+    }
+  end
+  if entry.verdict then
+    self.verdict = {
+      plugin = entry.name,
+      verdict = entry.verdict,
+      risk = entry.risk,
+      summary = entry.summary or "",
+      findings = entry.findings or {},
+    }
+  end
+  for _, item in ipairs(body.items or {}) do
+    item.started, item.ended = 0, item.elapsed
+    item.turn = false
+    self:push(item)
+  end
+  return self
 end
 
 function Thread:on_change(fn)
@@ -74,7 +117,12 @@ function Thread:changed()
 end
 
 function Thread:active()
-  return self.status == "preparing" or self.status == "running"
+  return self.status == "queued" or self.status == "preparing" or self.status == "running"
+end
+
+-- Still working towards a verdict, unlike a follow-up question
+function Thread:auditing()
+  return self:active() and not (self.turn and self.turn.purpose == "chat")
 end
 
 ---@param item table
@@ -111,7 +159,7 @@ function Thread:set_phase(phase, status)
 end
 
 -- Opens a turn and records what was sent, before the provider answers
----@param purpose "audit"|"scan"|"chat"
+---@param purpose "audit"|"chat"
 ---@param title string
 ---@param text string
 ---@param extra? table
@@ -119,6 +167,8 @@ end
 function Thread:request(purpose, title, text, extra)
   local turn = vim.tbl_extend("force", { purpose = purpose, items = {} }, extra or {})
   self.turn = turn
+  -- a follow-up runs in a new session, which may count its ids from the start
+  self.by_id = {}
   self.status = "running"
   self.turn_started = uv.now()
   self:push({ kind = "request", title = title, text = text, turn = turn })
@@ -200,8 +250,8 @@ function Thread:apply(ev)
     self:notice(ev.message, "error")
   elseif t == "session.exited" then
     self.session = nil
-    if self.status == "running" then
-      self.status = "failed"
+    if self.turn then
+      return self:apply({ type = "turn.completed", state = "failed", error = "The reviewer exited." })
     end
   end
   self:changed()
@@ -217,15 +267,6 @@ function Thread:turn_text(turn)
     end
   end
   return table.concat(parts, "\n\n")
-end
-
----@return vimmune.Update?
-function Thread:update(name)
-  for _, u in ipairs(self.updates) do
-    if u.name == name then
-      return u
-    end
-  end
 end
 
 return Thread

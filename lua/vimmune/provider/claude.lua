@@ -12,6 +12,9 @@ local Process = require("vimmune.provider.process")
 local M = {
   provider = "claude",
   label = "Claude Code",
+  icon = "✻",
+  hl = "VimmuneClaude",
+  login = "claude auth login",
 }
 
 ---@param input vimmune.SessionInput
@@ -186,7 +189,6 @@ function M.start_session(input, emit)
   local tools = {} -- tool_use id -> name
   local done_output = 0 -- output tokens of finished turns
   local live_output = 0 -- output tokens of finished messages in this turn
-  local req_seq = 0
   local stopping = false
 
   -- context: tokens the latest request sent; output: generated in the whole thread
@@ -274,12 +276,11 @@ function M.start_session(input, emit)
       done_output = done_output + (msg.usage and msg.usage.output_tokens or live_output)
       live_output = 0
       usage_event(nil)
-      local interrupted = msg.terminal_reason == "aborted_tools" or msg.terminal_reason == "aborted_streaming"
       local ok = msg.subtype == "success" and not msg.is_error
       emit({
         type = "turn.completed",
         turn_id = turn_id,
-        state = interrupted and "interrupted" or ok and "completed" or "failed",
+        state = ok and "completed" or "failed",
         error = not ok and (type(msg.result) == "string" and msg.result or msg.subtype) or nil,
         cost = msg.total_cost_usd,
       })
@@ -315,10 +316,6 @@ function M.start_session(input, emit)
       emit({ type = "turn.started", turn_id = turn_id })
       proc.send({ type = "user", message = { role = "user", content = text }, parent_tool_use_id = vim.NIL })
       return turn_id
-    end,
-    interrupt_turn = function()
-      req_seq = req_seq + 1
-      proc.send({ type = "control_request", request_id = "vimmune-" .. req_seq, request = { subtype = "interrupt" } })
     end,
     stop_session = function()
       stopping = true

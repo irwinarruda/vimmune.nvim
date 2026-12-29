@@ -11,6 +11,9 @@ local Process = require("vimmune.provider.process")
 local M = {
   provider = "codex",
   label = "Codex",
+  icon = "⬡",
+  hl = "VimmuneCodex",
+  login = "codex login",
 }
 
 function M.args(o)
@@ -286,7 +289,7 @@ function M.start_session(input, emit)
       emit({
         type = "turn.completed",
         turn_id = p.turn.id,
-        state = status == "completed" and "completed" or status == "interrupted" and "interrupted" or "failed",
+        state = status == "completed" and "completed" or "failed",
         error = type(p.turn.error) == "table" and p.turn.error.message or nil,
       })
       turn_id = nil
@@ -385,11 +388,6 @@ function M.start_session(input, emit)
         start_turn(text)
       else
         queue[#queue + 1] = text
-      end
-    end,
-    interrupt_turn = function()
-      if thread_id and turn_id then
-        client.request("turn/interrupt", { threadId = thread_id, turnId = turn_id })
       end
     end,
     stop_session = function()

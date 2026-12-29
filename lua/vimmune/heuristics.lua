@@ -326,16 +326,4 @@ function M.scan_file(path, rel, signals, seen)
   return signals
 end
 
--- {rule = count} for the row badges
-function M.summary(signals)
-  local counts, order = {}, {}
-  for _, s in ipairs(signals or {}) do
-    if not counts[s.rule] then
-      order[#order + 1] = s.rule
-    end
-    counts[s.rule] = (counts[s.rule] or 0) + 1
-  end
-  return counts, order
-end
-
 return M

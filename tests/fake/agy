@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for the agy CLI in tests: model list, login check and stream-json
+exec nvim --clean -l "$(dirname "$0")/agy.lua" "$@"

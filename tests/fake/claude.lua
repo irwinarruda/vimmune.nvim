@@ -10,6 +10,8 @@ end
 -- echo the args so tests can check the sandbox flags
 local args = table.concat(arg, "\31")
 out({ type = "system", subtype = "init", model = "claude-test-1", tools = { "Read" }, args = args })
+-- FAKE_DELAY (ms) leaves time to look at a running audit
+local delay = tonumber(vim.env.FAKE_DELAY)
 local turn = 0
 for line in io.lines() do
   local msg = vim.json.decode(line)
@@ -48,6 +50,9 @@ for line in io.lines() do
     ev({ type = "content_block_stop", index = 1 })
     ev({ type = "message_delta", usage = { output_tokens = 40 } })
     out({ type = "user", message = { role = "user", content = { { type = "tool_result", tool_use_id = "toolu_" .. turn, content = "1\t+evil()" } } } })
+    if delay then
+      vim.uv.sleep(delay)
+    end
     local verdicts = {}
     for _, n in ipairs(names) do
       verdicts[#verdicts + 1] = { plugin = n, verdict = n:find("evil") and "block" or "approve", risk = n:find("evil") and "critical" or "none", summary = "checked " .. n, findings = {} }

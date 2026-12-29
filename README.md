@@ -6,35 +6,80 @@ updates: before anything new lands on your machine, a reviewer reads every
 pending change looking for malware, credential theft, forbidden telemetry and
 anything else that could hurt the computer it runs on.
 
-It adds one button to `:Lazy`, **Audit (A)**, right next to Update:
+You stay in `:Lazy`. Open it, and vimmune audits the updates it shows; press
+`U`, and only what passed goes in:
 
 ```
  Install (I)  Update (U)  Audit (A)  Sync (S)  Clean (X)  Check (C) ...
+
+ Total: 52 plugins  󰒘 3/4 updates audited · 1 blocked
+
+ Updates (4)
+   ● evil.nvim 󰻌  blocked · critical   ■ updates available
+   ● tidy.nvim 󰕥  passed               ■ updates available
+   ● trouble.nvim 󰕥  passed            ■ updates available
+   ● which-key.nvim ⠧  auditing        ■ updates available
 ```
 
-## What happens when you press A
+## In :Lazy
 
-1. **Fetch.** lazy's own check runs, then vimmune lists every plugin whose
-   installed commit differs from the one lazy would update to.
-2. **Prepare.** For each update it writes a review workspace: the full diff, a
-   snapshot of the new commit, the commit list, and a quick pattern scan for
-   red flags (reads of `~/.ssh` or `~/.aws`, `curl`, `loadstring`, base64
-   blobs, shell profile writes, text aimed at AI reviewers...).
-3. **Review.** One AI thread audits all the updates. You watch it live in a
-   float: its thinking, every file it opens, its reasoning, and a verdict per
-   plugin.
-4. **Enforce.**
-   - Approved updates are installed at **exactly the commit that was
-     reviewed**, even if upstream pushed again meanwhile.
-   - Blocked updates are pinned in `vimmune.json`; lazy will not move them,
-     not even with a plain `:Lazy update`.
-5. **Deep scan (your call).** Press `s` on a blocked plugin and the same
-   thread reviews the version you have installed right now, as a whole
-   package. If that is malicious too, vimmune quarantines it in
-   `vimmune.json` and uninstalls it, and lazy will not install it again.
+- **Shields.** Every update shows where it stands: queued, auditing, passed,
+  blocked, or failed. The shield stays on a plugin after the update, for as
+  long as the installed commit is the one that was audited.
+- **Update waits.** `U`, `u`, `S` and `:Lazy update` look locked while an
+  audit is missing. Press one anyway and vimmune asks: update what passes when
+  the audits end, update what passed already, or (on its own key, `!`) update
+  without the audit.
+- **Exact commits.** An approved update is installed at **exactly the commit
+  that was audited**, even if upstream pushed again meanwhile.
+- **Blocks stick.** A blocked update is pinned in `vimmune.json` and lazy
+  will not move it. It is audited again once upstream moves past it.
+- **Audit (A)** opens vimmune on the plugin under the cursor, for the details.
 
-A pinned plugin is reviewed again once upstream moves past the commit that was
-blocked, so a fixed release gets through.
+If you update with `!` and the audit blocks something later, vimmune tells
+you, and `X` puts the previous version back.
+
+## In vimmune
+
+`A` in `:Lazy`, or `:Vimmune`. One list holds the pending updates on top and
+every other installed plugin below. From there you can audit one update, one
+whole package, or a selection of them, and open the thread of any audit: live
+while it runs, or months later from **History**. The thread shows what the
+reviewer read, thought and concluded, and you can ask it follow-up questions.
+
+| Key | |
+|---|---|
+| `<CR>` | open the audit's thread |
+| `<Tab>` | unfold the verdict in place |
+| `a` | audit: the update if there is one, else the whole package |
+| `s` | audit the version you have installed |
+| `A` | audit every update without a verdict |
+| `u` / `U` | update this one / everything, under the same rules as `:Lazy` |
+| `<Space>`, `V`, `*` | select one, a range, or the section; `a`, `s` and `u` act on it |
+| `R` | release a blocked or quarantined plugin |
+| `X` | uninstall a malicious package, or undo a blocked update |
+| `<C-c>` | stop the audit |
+| `d` | open the diff |
+| `C` | check for updates |
+| `m` | pick the model |
+| `1` / `2` | plugins / history |
+| `?` | all keys |
+
+In a thread: `i` asks a question, `r` audits again, `<Tab>` folds a block,
+`]]` and `[[` jump between blocks, `q` goes back.
+
+## How an audit works
+
+Each plugin gets its own reviewer, three at a time. vimmune writes a workspace
+with the full diff, a snapshot of the new commit and a quick pattern scan for
+red flags (reads of `~/.ssh` or `~/.aws`, `curl`, `loadstring`, base64 blobs,
+shell profile writes, text aimed at AI reviewers...), and the reviewer reads
+from there. No verdict means nothing changes: passing is the only way in.
+
+A whole-package audit reads everything that is installed instead of a diff. If
+it finds malware, the plugin is quarantined in `vimmune.json` and uninstalled,
+and lazy will not install it again. When you audit several packages at once,
+vimmune only marks them and leaves the uninstall to you (`X`).
 
 ## What it hunts, and what it doesn't
 
@@ -50,46 +95,47 @@ whether its behavior fits that job.
 
 ## Providers
 
-The reviewer can be [Claude Code](https://docs.anthropic.com/en/docs/claude-code)
-or [Codex](https://github.com/openai/codex), using the CLI you are already
-logged into. The provider layer follows the design of
-[T3 Code](https://github.com/pingdotgg/t3code): each provider is an adapter
-with the same small contract (start a session, send a turn, interrupt, stop),
-each adapter translates its CLI's native stream into one set of events
-(`turn.started`, `item.started`, `content.delta`, `turn.completed`...), and
-the thread and UI only ever see those events. Adding a provider means adding
-one adapter.
+The reviewer runs on a CLI you are already logged into:
+[Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`),
+[Codex](https://github.com/openai/codex) (`codex`) or Antigravity (`agy`).
+vimmune never asks for a login of its own. The provider layer follows the
+design of [T3 Code](https://github.com/pingdotgg/t3code): each provider is an
+adapter with the same small contract that turns its CLI's stream into one set
+of events. Adding a provider means adding one adapter.
 
 The reviewer reads code that may be hostile, so each session is locked down:
 
-| | Claude Code | Codex |
-|---|---|---|
-| Runs | `claude -p` in stream-json mode | `codex app-server` (JSON-RPC) |
-| Tools | Read, Grep, Glob only (`--restricted`) | read-only sandbox, approvals never asked |
-| Can read | the review workspace and the plugins under review | the whole disk, read-only |
-| Network | no web tools | sandbox has no network, web search off |
-| Extras off | MCP servers, CLAUDE.md, hooks, plugins (`--safe-mode`, `--strict-mcp-config`) | apps, plugins (their MCP servers), memories, hooks |
-| Model | Claude Code's default, or `model` | the account's default from `model/list`, or `model` |
+| | Claude Code | Codex | Antigravity |
+|---|---|---|---|
+| Runs | `claude -p` in stream-json mode | `codex app-server` (JSON-RPC) | `agy` in stream-json mode |
+| Tools | Read, Grep, Glob only (`--restricted`) | read-only sandbox, approvals never asked | `read_file` only, through a custom agent; everything else also denied by rule |
+| Can read | the workspace and the plugin | the whole disk, read-only | the workspace, the plugin, and the temp folder |
+| Network | no web tools | sandbox has no network, web search off | no web tools |
+| Extras off | MCP servers, CLAUDE.md, hooks, plugins | apps, plugins (their MCP servers), memories, hooks | default agent components, slash commands, MCP |
 
 ### Model picker
 
-`m` in the thread view, or `:Vimmune model`, opens one list with every model
-from both providers, fetched live from each CLI (Claude Code's `initialize`
-and Codex's `model/list`), so it shows exactly what your accounts can use.
-After the model it asks for an effort level among the ones that model
-accepts. The choice is saved per machine in
-`stdpath("state")/vimmune/selection.json` and wins over the config until you
-pick again; each provider remembers its own model.
+`m`, or `:Vimmune model`. Providers on the left with your favorites first,
+models in the middle, reasoning effort on the right. The models come live from
+each CLI, so you see what your accounts can use.
 
-Picking while a review runs restarts it on the new model. Picking after it
-finished applies to the next review; `r` runs the audit again with it. The
-float steps aside while you pick, so pickers like Telescope's never open
-behind it.
+| Key | |
+|---|---|
+| `j` `k`, `1`-`9` | move, or pick by number |
+| `<Tab>` | next provider |
+| `h` `l` | between models and reasoning |
+| `/` | search every provider |
+| `f` | star a model |
+| `<CR>` | use it |
+
+The choice applies to the next audits (a running one keeps its model), is
+saved per machine in `stdpath("state")/vimmune/selection.json`, and wins over
+the config until you pick again.
 
 ## Install
 
-Requires Neovim 0.10+, lazy.nvim, git, and `claude` or `codex` on your PATH
-and logged in.
+Requires Neovim 0.10+, lazy.nvim, git, a Nerd Font for the shields, and
+`claude`, `codex` or `agy` on your PATH and logged in.
 
 ```lua
 {
@@ -105,34 +151,19 @@ and logged in.
 load it turns `vimmune.json` into spec fragments, `pin = true` for blocked
 updates and `enabled = false` for quarantined packages, so lazy itself refuses
 to move or reinstall them. Run `:checkhealth vimmune` to verify the setup and
-both providers.
-
-## The thread view
-
-| Key | Action |
-|---|---|
-| `<Tab>` `za` `<CR>` | fold or unfold the block under the cursor: your request, thinking, a tool call, or a plugin row (its commits and red flags) |
-| `zM` / `zR` | fold / unfold everything |
-| `]]` / `[[` | next / previous block |
-| `i` | ask the reviewer a follow-up question in the same thread |
-| `s` | deep-scan the installed version of the plugin under the cursor |
-| `a` | install the approved updates (when `auto_update = false`) |
-| `d` | open the diff of the update under the cursor |
-| `r` | run the audit again |
-| `m` | choose the provider, model and effort |
-| `<C-c>` | stop the review |
-| `q` | close; the review keeps running and `:Vimmune` reopens it |
-| `?` | list these keys |
+the providers.
 
 ## Commands
 
 | Command | |
 |---|---|
-| `:Vimmune` | reopen the last review, or start an audit |
-| `:Vimmune audit` (or `:Lazy audit`) | audit pending updates |
-| `:Vimmune scan <plugin>` | deep-scan an installed package |
-| `:Vimmune release <plugin>` | undo a pin or a quarantine |
-| `:Vimmune model` | choose the provider, model and effort for the next reviews |
+| `:Vimmune` | open vimmune |
+| `:Vimmune audit [plugin]` | fetch, then audit pending updates (all, or the ones named) |
+| `:Vimmune scan <plugin>` | audit a whole installed package |
+| `:Vimmune history` | past audits |
+| `:Vimmune release <plugin>` | undo a block or a quarantine |
+| `:Vimmune model` | pick the model for the next audits |
+| `:Lazy audit [plugin]` | the Audit button, or audit the updates named |
 
 ## vimmune.json
 
@@ -154,9 +185,14 @@ before lazy loads to move it), so it is versioned with your config:
       "source": "someone/some.nvim"
     }
   },
-  "quarantined": {}
+  "quarantined": {},
+  "allowed": {}
 }
 ```
+
+`allowed` remembers the blocked commits you released by hand. The audits
+themselves stay on this machine, in `stdpath("state")/vimmune/history` (the
+last 300).
 
 ## Configuration
 
@@ -164,28 +200,44 @@ before lazy loads to move it), so it is versioned with your config:
 -- provider, model and effort are starting points: the model picker's
 -- choice wins over them until you pick again
 opts = {
-  provider = "claude", -- or "codex"
+  provider = "claude", -- or "codex", "agy"
   providers = {
     claude = { cmd = "claude", model = nil, effort = "high" },
     codex = { cmd = "codex", model = nil, effort = "high", summary = "detailed" },
+    agy = { cmd = "agy", model = nil, effort = nil },
   },
-  lazy_key = "A", -- key of the Audit button in :Lazy; false leaves :Lazy alone
-  auto_update = true, -- install approved updates as soon as the audit ends
-  auto_uninstall = true, -- uninstall a package whose deep scan finds it malicious
+  guard = true, -- shields in :Lazy, and updates that wait for their audit
+  auto_audit = true, -- audit what :Lazy shows as pending; false waits for you to ask
+  parallel = 3, -- audits running at the same time
+  lazy_key = "A", -- key of the Audit button in :Lazy; false adds no button
+  auto_update = false, -- install what passes when `:Vimmune audit` ends
+  auto_uninstall = true, -- uninstall the package you scanned if it is malicious
   inline_diff_kb = 96, -- diffs up to this size go straight into the prompt
   ui = {
     size = { width = 0.86, height = 0.86 },
     border = "rounded",
     thinking = "auto", -- "auto" shows thinking while it streams, "open", "closed"
+    -- no Nerd Font? any one-cell text works
+    icons = { shield = "󰒘", ok = "󰕥", open = "󰒙", alert = "󰻌", wait = "◌", failed = "✗" },
   },
 }
 ```
+
+`User VimmuneStatus` fires whenever an audit starts, ends or changes a
+verdict, for statuslines and the like.
 
 ## Limits
 
 - An AI review lowers the risk; it does not remove it. A well-hidden payload
   can still get past a reviewer, which is why the pattern scan's hits stay on
   screen whatever the verdict says.
+- Audits use your CLI's quota, and with `auto_audit` they start when `:Lazy`
+  shows pending updates. A commit is only audited once.
+- Only updates wait. First installs and `:Lazy restore` go through without an
+  audit, and so do headless runs (`nvim --headless "+Lazy! update"`), which
+  cannot answer a question; blocks already in `vimmune.json` still hold there.
+- `agy` keeps every conversation in its own history, and always lets its
+  reviewer read the temp folder.
 - The build step of an approved update (`build = "make"`, `:TSUpdate`...) runs
   as part of the update. The reviewer is told to read build files closely.
 - Uninstalling a package does not unload code it already ran in this session.
@@ -199,11 +251,13 @@ opts = {
 ## Tests
 
 ```sh
-nvim --clean --headless -l tests/run.lua
+nvim --clean --headless -l tests/run.lua # the parts
+nvim --clean --headless -l tests/e2e.lua # the whole flow in the real lazy.nvim
 ```
 
-The suite runs offline: the provider tests drive the real adapters against
-scripted stand-ins for the `claude` and `codex` CLIs in `tests/fake`.
+Both run offline: the adapters talk to scripted stand-ins for the CLIs in
+`tests/fake`, and the second one updates throwaway plugins from local
+repositories, in a sandbox, with a copy of your lazy.nvim.
 
 ## License
 
