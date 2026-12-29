@@ -17,7 +17,8 @@ local ns = api.nvim_create_namespace("vimmune_lazy")
 local original = {} ---@type table<string, fun(opts?: table)>
 local waiting ---@type string[]? updates to install once their audits end
 local tried = {} ---@type table<string, boolean> updates audited on their own once
-local fetching = false
+local fetching ---@type {all: boolean, [integer]: fun(all: boolean)}? who waits for the running check
+local looked = false -- upstream was checked because :Lazy opened
 
 local function cfg()
   return require("vimmune.config").options
@@ -98,13 +99,14 @@ end
 local frame = 1
 
 -- What the "Total: 52 plugins" line says about the updates
+---@return string text, string hl
 local function headline(split)
   if fetching then
     return "checking for updates", "VimmuneInfo"
   elseif #split.moving > 0 then
     return "updating " .. plural(#split.moving, "plugin"), "VimmuneInfo"
   elseif split.total == 0 then
-    return nil
+    return "no updates to audit", "VimmuneDim"
   end
   local why = #split.busy == 0 and #split.todo > 0 and no_reviewer()
   if why then
@@ -163,6 +165,11 @@ local function draw()
 
   local split = M.split()
   local locked = #split.busy + #split.todo > 0
+  local text, hl = headline(split)
+  -- one light for all of it, on our tab and on the line below: the spinner
+  -- while something runs, else the shield in the color of the outcome
+  local running = fetching or #split.busy + #split.moving > 0
+  local light = { running and spin or cfg().ui.icons.shield, hl == "VimmuneDim" and "VimmuneBrand" or hl }
   for i, line in ipairs(api.nvim_buf_get_lines(v.buf, 0, 12, false)) do
     for _, button in ipairs(locked and { " Update (U) ", " Sync (S) " } or {}) do
       local from, to = line:find(button, 1, true)
@@ -170,14 +177,19 @@ local function draw()
         api.nvim_buf_set_extmark(v.buf, ns, i - 1, from - 1, { end_col = to, hl_group = "VimmuneLocked", priority = 5000 })
       end
     end
+    local tab = line:find(" Vimmune (", 1, true)
+    -- lazy wraps its tabs without knowing about the icon
+    if tab and api.nvim_strwidth(line) + 3 < api.nvim_win_get_width(v.win) then
+      api.nvim_buf_set_extmark(v.buf, ns, i - 1, tab, {
+        virt_text = { { light[1] .. " ", { "LazyButton", light[2] } } },
+        virt_text_pos = "inline",
+      })
+    end
     if line:find("^%s*Total: ") or line:find("^%s*Tasks: ") then
-      local text, hl = headline(split)
-      if text then
-        api.nvim_buf_set_extmark(v.buf, ns, i - 1, #line, {
-          virt_text = { { "  " .. cfg().ui.icons.shield .. " ", "VimmuneBrand" }, { text, hl } },
-          virt_text_pos = "inline",
-        })
-      end
+      api.nvim_buf_set_extmark(v.buf, ns, i - 1, #line, {
+        virt_text = { { "  " .. light[1] .. " ", light[2] }, { text, hl } },
+        virt_text_pos = "inline",
+      })
       break
     end
   end
@@ -212,6 +224,44 @@ local function redraw()
   animate()
 end
 
+-- Looks upstream, once at a time: whoever asks meanwhile gets the same answer
+---@param names? string[]
+---@param cb fun(all: boolean) whether every plugin was checked
+local function fetch(names, cb)
+  if fetching then
+    fetching[#fetching + 1] = cb
+    return
+  end
+  fetching = { cb, all = not names }
+  redraw()
+  lazy.check(function()
+    local done = fetching
+    fetching = nil
+    for _, fn in ipairs(done) do
+      fn(done.all)
+    end
+    redraw()
+  end, names and vim.tbl_map(lazy.get, names))
+end
+
+-- Without lazy's own checker nobody has looked upstream yet, and there would be
+-- nothing to audit: look once per session, when the plugin list opens
+local function look()
+  local v = view()
+  if
+    looked
+    or fetching
+    or not cfg().auto_audit
+    or require("lazy.core.config").options.checker.enabled
+    or not v
+    or v.state.mode ~= "home"
+  then
+    return
+  end
+  looked = true
+  fetch(nil, audit_pending)
+end
+
 -- lazy rewrites its whole buffer on every update, which drops our marks. The
 -- on_lines callback runs inside that rewrite, so there is no frame without them.
 local function attach()
@@ -227,6 +277,7 @@ local function attach()
   })
   lazy.refresh()
   audit_pending()
+  look()
   redraw()
 end
 
@@ -285,7 +336,7 @@ local function settle()
   if #split.todo > 0 then
     note[#note + 1] = #split.todo .. " without a verdict"
   end
-  review.install(split.go, #note > 0 and (table.concat(note, ", ") .. ": press A in :Lazy for details.") or nil)
+  review.install(split.go, #note > 0 and (table.concat(note, ", ") .. (cfg().lazy_key and ": press " .. cfg().lazy_key .. " in :Lazy for details." or ".")) or nil)
 end
 
 -- Installs what passes once every pending audit is over
@@ -316,13 +367,9 @@ function M.request(kind, names, opts, fetched)
   end
   if split.total == #split.held and not fetched then
     -- nothing known to install: look upstream first, like lazy's update does
-    fetching = true
-    redraw()
-    return lazy.check(function()
-      fetching = false
-      M.request(kind, names, opts, true)
-      redraw()
-    end, names and vim.tbl_map(lazy.get, names))
+    return fetch(names, function(all)
+      M.request(kind, names, opts, all or names ~= nil)
+    end)
   end
 
   local function install(list)
@@ -446,17 +493,17 @@ end
 
 -- Setup ---------------------------------------------------------------------
 
--- Adds "Audit (<key>)" next to Update in :Lazy, and `:Lazy audit`. The window
--- binds its keys when it opens, so this has to run before that.
+-- Adds "Vimmune (<key>)" next to Update in :Lazy, and `:Lazy vimmune`. The
+-- window binds its keys when it opens, so this has to run before that.
 local function add_button(key)
-  require("lazy.view.config").commands.audit = {
+  require("lazy.view.config").commands.vimmune = {
     id = 3.5, -- the header sorts by id: right after Update (3)
     button = true,
     plugins = true,
     key = key,
     desc = "Open vimmune: what the audits found, and every plugin you can audit",
   }
-  require("lazy.view.commands").commands.audit = function(opts)
+  require("lazy.view.commands").commands.vimmune = function(opts)
     if opts and opts.plugins then
       return require("vimmune").audit(names_of(opts.plugins))
     end

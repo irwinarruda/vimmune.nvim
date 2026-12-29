@@ -69,7 +69,11 @@ verdict means nothing changes. If you updated with `!` and the audit blocks
 something later, vimmune says so, and `X` in its window puts the previous
 version back.
 
-Audit (A) opens the window on the plugin under the cursor.
+Vimmune (V) opens the window on the plugin under the cursor. Its light spins
+while vimmune checks or audits, then takes the color of the outcome.
+
+Opening |:Lazy| starts the audits. When lazy's own checker is off, vimmune
+checks for updates first, once per session.
 
 ==============================================================================
 4. THE WINDOW                                                   *vimmune-view*
@@ -120,7 +124,7 @@ thought and answered.
 :Vimmune release {plugin} Undo a block or a quarantine.
 :Vimmune model            Pick the model for the next audits
                           (|vimmune-model|).
-:Lazy audit [plugin]      The Audit button, or audit the updates named.
+:Lazy vimmune [plugin]    The Vimmune tab, or audit the updates named.
 
 ==============================================================================
 6. SECURITY FILE                                                *vimmune-file*
@@ -186,7 +190,7 @@ Defaults (the model picker's choice wins over `provider`, `model` and
     guard = true,          -- shields in :Lazy, updates wait for their audit
     auto_audit = true,     -- audit what :Lazy shows; false waits for you
     parallel = 3,          -- audits running at the same time
-    lazy_key = "A",        -- key of the Audit button; false adds none
+    lazy_key = "V",        -- key of the Vimmune tab; false adds none
     auto_update = false,   -- install what passes when `:Vimmune audit` ends
     auto_uninstall = true, -- uninstall the package you scanned if malicious
     inline_diff_kb = 96,   -- larger diffs are read from the workspace

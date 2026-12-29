@@ -10,7 +10,7 @@ You stay in `:Lazy`. Open it, and vimmune audits the updates it shows; press
 `U`, and only what passed goes in:
 
 ```
- Install (I)  Update (U)  Audit (A)  Sync (S)  Clean (X)  Check (C) ...
+ Install (I)  Update (U)  󰒘 Vimmune (V)  Sync (S)  Clean (X)  Check (C) ...
 
  Total: 52 plugins  󰒘 3/4 updates audited · 1 blocked
 
@@ -23,6 +23,10 @@ You stay in `:Lazy`. Open it, and vimmune audits the updates it shows; press
 
 ## In :Lazy
 
+- **It runs by itself.** Opening `:Lazy` is enough to start the audits. If
+  lazy's own update checker is off, vimmune checks for updates first, once per
+  session. The light on the Vimmune tab spins while it works, then shows the
+  outcome: green when everything passed, red when something is blocked.
 - **Shields.** Every update shows where it stands: queued, auditing, passed,
   blocked, or failed. The shield stays on a plugin after the update, for as
   long as the installed commit is the one that was audited.
@@ -34,14 +38,14 @@ You stay in `:Lazy`. Open it, and vimmune audits the updates it shows; press
   that was audited**, even if upstream pushed again meanwhile.
 - **Blocks stick.** A blocked update is pinned in `vimmune.json` and lazy
   will not move it. It is audited again once upstream moves past it.
-- **Audit (A)** opens vimmune on the plugin under the cursor, for the details.
+- **Vimmune (V)** opens vimmune on the plugin under the cursor, for the details.
 
 If you update with `!` and the audit blocks something later, vimmune tells
 you, and `X` puts the previous version back.
 
 ## In vimmune
 
-`A` in `:Lazy`, or `:Vimmune`. One list holds the pending updates on top and
+`V` in `:Lazy`, or `:Vimmune`. One list holds the pending updates on top and
 every other installed plugin below. From there you can audit one update, one
 whole package, or a selection of them, and open any audit: live while it
 runs, or months later from **History**. It shows what the
@@ -166,7 +170,7 @@ the providers.
 | `:Vimmune history` | past audits |
 | `:Vimmune release <plugin>` | undo a block or a quarantine |
 | `:Vimmune model` | pick the model for the next audits |
-| `:Lazy audit [plugin]` | the Audit button, or audit the updates named |
+| `:Lazy vimmune [plugin]` | the Vimmune tab, or audit the updates named |
 
 ## vimmune.json
 
@@ -212,7 +216,7 @@ opts = {
   guard = true, -- shields in :Lazy, and updates that wait for their audit
   auto_audit = true, -- audit what :Lazy shows as pending; false waits for you to ask
   parallel = 3, -- audits running at the same time
-  lazy_key = "A", -- key of the Audit button in :Lazy; false adds no button
+  lazy_key = "V", -- key of the Vimmune tab in :Lazy; false adds no tab
   auto_update = false, -- install what passes when `:Vimmune audit` ends
   auto_uninstall = true, -- uninstall the package you scanned if it is malicious
   inline_diff_kb = 96, -- diffs up to this size go straight into the prompt
