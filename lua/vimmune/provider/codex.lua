@@ -13,7 +13,6 @@ local M = {
   label = "Codex",
   icon = "⬡",
   hl = "VimmuneCodex",
-  login = "codex login",
 }
 
 function M.args(o)

@@ -19,15 +19,20 @@ for i, a in ipairs(arg) do
   opts[a] = arg[i + 1]
 end
 out({ event = "init", init = { model = opts["--model"] or "gemini-4-neon", tools = { "read_file" } } })
+-- FAKE_FORGET: the first reply has no verdict
+local forget = vim.env.FAKE_FORGET
 for line in io.lines() do
   local text = vim.json.decode(line).message.content
-  local name = text:match("\n## (%S+)") or "?"
+  local name = text:match("\n## (%S+)") or text:match("verdict for (%S+)") or "?"
   local info = { name = "read_file", parameters = { Path = "/ws/" .. name .. "/update.diff" } }
   step({ step_index = 0, state = "DONE", step_type = "user_input" })
   step({ step_index = 1, state = "ACTIVE", step_type = "tool", tool_name = "read_file", tool_info = info })
   step({ step_index = 1, state = "DONE", step_type = "tool", tool_name = "read_file", tool_info = vim.tbl_extend("force", info, { output = "3 lines" }) })
   local verdict = { plugin = name, verdict = "approve", risk = "none", summary = "checked " .. name, findings = {} }
   local reply = "All read.\n\n```" .. (text:match("vimmune%-%x+") or "vimmune") .. "\n" .. vim.json.encode({ verdicts = { verdict } }) .. "\n```\n"
+  if forget then
+    reply, forget = "All read.\n", nil
+  end
   for i = 1, #reply, 20 do
     step({ step_index = 2, state = "ACTIVE", step_type = "agent_response", text_delta = reply:sub(i, i + 19) })
   end

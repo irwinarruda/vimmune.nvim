@@ -14,7 +14,6 @@ local M = {
   label = "Claude Code",
   icon = "✻",
   hl = "VimmuneClaude",
-  login = "claude auth login",
 }
 
 ---@param input vimmune.SessionInput
@@ -277,14 +276,16 @@ function M.start_session(input, emit)
       live_output = 0
       usage_event(nil)
       local ok = msg.subtype == "success" and not msg.is_error
+      -- before the event: whoever hears it may start the next turn right there
+      local id = turn_id
+      turn_id = nil
       emit({
         type = "turn.completed",
-        turn_id = turn_id,
+        turn_id = id,
         state = ok and "completed" or "failed",
         error = not ok and (type(msg.result) == "string" and msg.result or msg.subtype) or nil,
         cost = msg.total_cost_usd,
       })
-      turn_id = nil
     end
   end
 

@@ -6,10 +6,9 @@ local M = {}
 ---@field send fun(msg: table)
 ---@field close_stdin fun()
 ---@field kill fun()
----@field alive fun(): boolean
 
 ---@param cmd string[]
----@param opts {cwd?: string, env?: table<string, string>, on_message: fun(msg: table), on_line?: fun(line: string), on_exit: fun(code: integer, stderr: string)}
+---@param opts {cwd?: string, env?: table<string, string>, on_message: fun(msg: table), on_exit: fun(code: integer, stderr: string)}
 ---@return vimmune.Process? proc, string? err
 function M.spawn(cmd, opts)
   local partial = {} -- pieces of a line that has not ended yet
@@ -43,8 +42,6 @@ function M.spawn(cmd, opts)
             local ok, msg = pcall(vim.json.decode, line, { luanil = { object = true, array = true } })
             if ok and type(msg) == "table" then
               opts.on_message(msg)
-            elseif opts.on_line then
-              opts.on_line(line)
             end
           end
         end
@@ -95,9 +92,6 @@ function M.spawn(cmd, opts)
           pcall(proc.kill, proc, "sigkill")
         end
       end, 1500)
-    end,
-    alive = function()
-      return not exited
     end,
   }
 end

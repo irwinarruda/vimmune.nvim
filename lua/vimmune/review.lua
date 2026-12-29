@@ -132,6 +132,8 @@ end
 ---@param id string provider
 ---@param options table
 local function start_session(thread, plugin, id, options)
+  -- its totals start at zero, so they go on top of what was spent so far
+  thread.spent = { output = thread.usage.output or 0, cost = thread.cost or 0 }
   -- a session that was let go can still have an exit to report
   local me = {}
   thread.listening = me
@@ -464,7 +466,9 @@ end
 -- Installs pending updates that may go in, at exactly the audited commits
 ---@param names string[]
 ---@param note? string added to the one message at the end
-function M.install(names, note)
+---@param cb? fun() when it is over, also when there was nothing to install
+function M.install(names, note, cb)
+  cb = cb or function() end
   -- your specs or another Neovim may have moved things since the last look
   lazy.refresh()
   local data, list = store.read(), {}
@@ -478,7 +482,7 @@ function M.install(names, note)
     if note then
       vim.notify("vimmune: nothing was updated. " .. note, vim.log.levels.WARN)
     end
-    return
+    return cb()
   end
   -- an approval releases an earlier pin; what you released stays on record
   local function clears(d, u)
@@ -515,6 +519,7 @@ function M.install(names, note)
       #failed > 0 and vim.log.levels.ERROR or note and vim.log.levels.WARN or vim.log.levels.INFO
     )
     status.changed()
+    cb()
   end)
 end
 
@@ -592,16 +597,20 @@ function M.stop(thread)
   end
 end
 
--- Undoes a pin or a quarantine. The blocked commit is remembered as allowed,
--- so the next audit does not simply block it again.
+-- Undoes a block or a quarantine. The blocked commit is remembered as allowed,
+-- so the next audit does not simply block it again. A block can be in the
+-- history alone: vimmune.json is yours to edit, and git's to revert.
 ---@param name string
 function M.release(name)
+  lazy.ensure()
+  local u = lazy.updates[name]
+  local blocked = u and status.update(u).state == "blocked" and u.to
   local found
   local saved = save(function(data)
     local pin = data.pinned[name]
-    found = pin or data.quarantined[name]
-    if pin then
-      data.allowed[name] = pin.blocked
+    found = blocked or pin or data.quarantined[name]
+    if blocked or pin then
+      data.allowed[name] = blocked or pin.blocked
     end
     data.pinned[name], data.quarantined[name] = nil, nil
   end)

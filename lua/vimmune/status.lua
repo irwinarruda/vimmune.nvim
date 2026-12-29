@@ -71,8 +71,9 @@ function M.update(u, data)
   if data.allowed[u.name] == u.to then
     return status("released")
   end
-  if u.held then
-    return status("blocked", data.pinned[u.name])
+  local pin = data.pinned[u.name]
+  if pin and pin.blocked == u.to then
+    return status("blocked", pin)
   end
   local entry = history.find(u.name, u.to, u.from)
   if entry then

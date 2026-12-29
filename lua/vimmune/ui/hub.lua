@@ -19,7 +19,6 @@ local S = {
   tab = "plugins", ---@type "plugins"|"history"
   open = {}, ---@type table<string, boolean> rows unfolded, by key
   selected = {}, ---@type table<string, boolean> plugins
-  checking = false,
   spin = "",
 }
 
@@ -116,7 +115,7 @@ local function live_row(t)
     kind = t.kind,
     status = {
       icon = queued and cfg().ui.icons.wait or "spin",
-      hl = "VimmuneInfo",
+      hl = queued and "VimmuneDim" or "VimmuneInfo",
       label = queued and "queued" or "auditing",
       busy = true,
     },
@@ -203,7 +202,7 @@ local function header(L)
   L:align_right(L:add(tabs), ui().model_chunks(require("vimmune.provider").options(id), id))
   local n = review().counts()
   local right
-  if S.checking then
+  if require("vimmune.guard").checking() then
     right = { S.spin .. " checking for updates ", "VimmuneInfo" }
   elseif vim.tbl_count(S.selected) > 0 then
     right = { vim.tbl_count(S.selected) .. " selected ", "VimmuneTitle" }
@@ -319,7 +318,7 @@ function M.footer()
 end
 
 function M.busy()
-  return S.checking or review().counts().running > 0
+  return require("vimmune.guard").checking() or review().counts().running > 0
 end
 
 function M.first_row()
@@ -489,22 +488,6 @@ local function step_tab(dir)
   set_tab(TABS[(i + dir) % #TABS + 1])
 end
 
----@param after? fun()
-function M.check(after)
-  if S.checking then
-    return
-  end
-  S.checking = true
-  ui().render()
-  lazy.check(function()
-    S.checking = false
-    status.changed()
-    if after then
-      after()
-    end
-  end)
-end
-
 -- X: takes bad code off the disk, whichever way that is
 ---@param name string
 function M.quarantine(name)
@@ -550,8 +533,9 @@ end
 
 ---@param name string
 function M.release(name)
-  local data = store.read()
-  local entry = data.pinned[name] or data.quarantined[name]
+  local data, u = store.read(), lazy.updates[name]
+  local s = u and status.update(u, data)
+  local entry = data.quarantined[name] or s and s.state == "blocked" and s.entry or data.pinned[name]
   if not entry then
     return vim.notify("vimmune: " .. name .. " is not blocked or quarantined", vim.log.levels.INFO)
   end
@@ -565,7 +549,7 @@ function M.release(name)
     choices = {
       {
         key = "r",
-        label = data.pinned[name] and "Allow this update anyway" or "Let lazy install it again",
+        label = data.quarantined[name] and "Let lazy install it again" or "Allow this update anyway",
         hl = "VimmuneWarn",
         run = function()
           review().release(name)
@@ -694,7 +678,7 @@ local function keymaps()
     },
     C = {
       function()
-        M.check()
+        guard.fetch(nil, function() end)
       end,
       "Check for updates",
     },

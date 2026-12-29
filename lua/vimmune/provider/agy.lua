@@ -17,7 +17,6 @@ local M = {
   label = "Antigravity",
   icon = "Λ",
   hl = "VimmuneAgy",
-  login = "agy login",
 }
 
 local EFFORTS = { "none", "minimal", "low", "medium", "high", "xhigh", "max" }
@@ -222,13 +221,15 @@ function M.start_session(input, emit)
     end
     local ok = r.status == "SUCCESS"
     if turn_id then
+      -- before the event: whoever hears it may start the next turn right there
+      local id = turn_id
+      turn_id = nil
       emit({
         type = "turn.completed",
-        turn_id = turn_id,
+        turn_id = id,
         state = ok and "completed" or stopping and "interrupted" or "failed",
         error = not ok and not stopping and tostring(r.error or r.status) or nil,
       })
-      turn_id = nil
     end
   end
 

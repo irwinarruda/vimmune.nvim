@@ -48,7 +48,7 @@ local function load_all()
     return cache
   end
   local list, by_name = {}, {}
-  for _, path in ipairs(vim.fn.glob(M.dir() .. "/*.json", false, true)) do
+  for _, path in ipairs(vim.fn.glob(M.dir() .. "/*.json", true, true)) do
     local f = io.open(path, "r")
     if f then
       local entry = decode(f:read("*l"))

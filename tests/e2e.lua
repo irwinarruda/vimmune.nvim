@@ -410,8 +410,151 @@ step("the hub keeps its keys, and Audit finds the plugin under the cursor", func
   ui.close()
 end)
 
-step("an unwritable vimmune.json does not lose the verdict", function()
+-- lazy's own commands, as :Lazy runs them for someone who is there to answer
+local function command(kind, opts)
+  local uis = vim.api.nvim_list_uis
+  vim.api.nvim_list_uis = function()
+    return { {} }
+  end
+  require("lazy.view.commands").commands[kind](opts)
+  vim.api.nvim_list_uis = uis
+end
+
+step("install asks too, for a plugin that is already there", function()
+  require("vimmune.config").options.auto_audit = false -- the audits here start by hand
+  local was = at("tidy.nvim")
+  release("tidy.nvim", 7)
+  local fork = release("fork.nvim", 2)
+  check()
+  command("install", { plugins = { lazy.get("tidy.nvim") } })
+  answer("q")
+  vim.wait(300)
+  eq(at("tidy.nvim"), was)
+  -- a sync builds what misses its build, and that must not update it
+  review.start({ "calm.nvim" }, "update")
+  idle()
+  lazy.get("tidy.nvim")._.build = true
+  command("sync", { show = false })
+  answer("s")
+  wait("what passed", function()
+    return at("calm.nvim") == fork
+  end)
+  idle()
+  eq(at("tidy.nvim"), was)
+end)
+
+step("a sync tells lazy's hooks, and opens no window when asked not to", function()
+  require("lazy.view").view:close()
+  local events = {}
+  local id = vim.api.nvim_create_autocmd("User", {
+    pattern = { "LazySyncPre", "LazySync" },
+    callback = function(ev)
+      events[#events + 1] = ev.match .. " " .. at("tidy.nvim")
+    end,
+  })
+  local was = at("tidy.nvim")
+  command("sync", { show = false })
+  assert(not require("lazy.view").visible(), "the window opened")
+  answer("a")
+  wait("the end of the sync", function()
+    return #events == 2
+  end)
+  vim.api.nvim_del_autocmd(id)
+  local head = sh(tmp .. "/up/tidy.nvim", "git", "rev-parse", "HEAD")
+  eq(events, { "LazySyncPre " .. was, "LazySync " .. head })
+  idle()
+end)
+
+step("two checks at once: both get their own answer", function()
+  release("tidy.nvim", 8)
+  release("fork.nvim", 3)
+  guard.request("update", { "tidy.nvim" })
+  guard.request("update", { "calm.nvim" })
+  assert(guard.checking())
+  answer("q")
+  wait("the other question", function()
+    return lazy.updates["calm.nvim"] ~= nil
+  end)
+  answer("q")
+  local audited
+  guard.fetch(nil, function()
+    audited = true
+  end)
+  require("vimmune").audit({ "tidy.nvim" })
+  wait("the audit behind the check", function()
+    return audited and state("tidy.nvim") == "passed"
+  end)
+  ui.close()
+end)
+
+step("a block that is only in the history still holds, and can be released", function()
   v["evil.nvim"][6] = release("evil.nvim", 6)
+  check()
+  review.start({ "evil.nvim" }, "update")
+  idle()
+  store.update(function(data)
+    data.pinned["evil.nvim"] = nil
+  end)
+  require("lazy.core.plugin").load()
+  lazy.refresh()
+  eq({ state("evil.nvim"), lazy.get("evil.nvim").pin }, { "blocked", nil })
+  local was = at("evil.nvim")
+  release("tidy.nvim", 9)
+  check()
+  guard.request("update", { "evil.nvim", "tidy.nvim" })
+  answer("!")
+  wait("the other one", function()
+    return at("tidy.nvim") == sh(tmp .. "/up/tidy.nvim", "git", "rev-parse", "HEAD")
+  end)
+  vim.wait(300)
+  eq(at("evil.nvim"), was)
+  lazy.refresh()
+  eq(state("evil.nvim"), "blocked")
+  require("vimmune.ui.hub").release("evil.nvim")
+  answer("r")
+  eq(state("evil.nvim"), "released")
+end)
+
+step("a clone that fails is not called an install", function()
+  respec("calm.nvim", { url = "file://" .. tmp .. "/up/nowhere.nvim" })
+  guard.request("update", { "calm.nvim" })
+  wait("a word about it", function()
+    return table.concat(said, "\n"):find("could not clone calm.nvim", 1, true) ~= nil
+  end)
+end)
+
+step("a reviewer that forgets its verdict is asked once more", function()
+  local options = require("vimmune.config").options
+  vim.env.FAKE_FORGET = "1"
+  options.provider, options.providers.agy.cmd = "agy", root .. "/tests/fake/agy"
+  local thread = review.start({ "tidy.nvim" }, "package")[1]
+  idle()
+  eq({ thread.status, thread.verdict and thread.verdict.verdict }, { "idle", "approve" })
+  -- and stopping that second try is a stop, not a failure
+  options.provider = "claude"
+  thread = review.start({ "tidy.nvim" }, "package")[1]
+  wait("the second try", function()
+    return thread.turn and thread.turn.retried
+  end)
+  review.stop(thread)
+  idle()
+  eq(thread.status, "stopped")
+  vim.env.FAKE_FORGET = nil
+end)
+
+step("a question adds to what the audit cost", function()
+  local thread = review.start({ "tidy.nvim" }, "package")[1]
+  idle()
+  eq({ thread.cost, thread.usage.output }, { 0.01, 100 })
+  review.ask(thread, "Sure?")
+  wait("the answer", function()
+    return not thread:active()
+  end)
+  eq({ thread.cost, thread.usage.output }, { 0.02, 200 })
+end)
+
+step("an unwritable vimmune.json does not lose the verdict", function()
+  release("evil.nvim", 7)
   check()
   local file = assert(io.open(store.path(), "w"))
   file:write("<<<<<<< HEAD\n")

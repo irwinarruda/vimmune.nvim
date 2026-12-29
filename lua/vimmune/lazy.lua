@@ -9,7 +9,6 @@ local M = {}
 ---@field from string installed commit
 ---@field to string commit lazy would check out
 ---@field branch? string
----@field held boolean vimmune.json blocks exactly this commit
 
 ---@class vimmune.Installed
 ---@field name string
@@ -75,7 +74,7 @@ end
 
 -- Reads what is installed and what lazy would update to, from what git already
 -- fetched. Plugins you pinned yourself are left out of the updates; plugins
--- vimmune pinned stay in, marked as held while upstream has nothing newer.
+-- vimmune pinned stay in.
 function M.refresh()
   local Config = require("lazy.core.config")
   local Git = require("lazy.manage.git")
@@ -99,7 +98,6 @@ function M.refresh()
             from = info.commit,
             to = to,
             branch = target.branch,
-            held = guarded ~= nil and guarded.blocked == to,
           }
         end
       end
