@@ -92,6 +92,14 @@ function M.snapshot(dir, rev, dest, cb)
   end, env)
 end
 
+-- Every file of a commit
+---@param cb fun(files: string[])
+function M.tree(dir, rev, cb)
+  M.run(dir, { "ls-tree", "-r", "--name-only", rev }, function(_, out)
+    cb(vim.split(out, "\n", { trimempty = true }))
+  end)
+end
+
 -- Files on disk that git does not track (build outputs, downloads): a deep
 -- scan has to look at them too
 ---@param cb fun(untracked: string[])

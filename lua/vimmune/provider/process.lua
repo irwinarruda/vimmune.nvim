@@ -85,9 +85,16 @@ function M.spawn(cmd, opts)
       end
     end,
     kill = function()
-      if not exited then
-        pcall(proc.kill, proc, "sigterm")
+      if exited then
+        return
       end
+      pcall(proc.kill, proc, "sigterm")
+      -- a CLI stuck in something may not listen
+      vim.defer_fn(function()
+        if not exited then
+          pcall(proc.kill, proc, "sigkill")
+        end
+      end, 1500)
     end,
     alive = function()
       return not exited

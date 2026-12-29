@@ -5,16 +5,17 @@
 -- adapter to the registry below.
 --
 -- Adapter contract:
---   provider        string id ("claude", "codex")
+--   provider        string id ("claude", "codex", "agy")
 --   label           display name
+--   icon, hl        one-cell glyph and its highlight group
+--   login           the command that signs its CLI in
 --   health(opts, cb)                    cb(vimmune.Health)
 --   models(opts, cb)                    cb(vimmune.Model[]?, err?), live from the CLI
 --   start_session(input, emit)          -> vimmune.Session | nil, err
 --
 -- Session:
 --   send_turn(text)   starts a turn; results only arrive as events
---   interrupt_turn()  stops the running turn, keeps the session
---   stop_session()    ends the process
+--   stop_session()    ends the process, and with it the running turn
 --
 -- Canonical events (emit):
 --   session.started            {model}
@@ -55,7 +56,6 @@
 
 ---@class vimmune.Session
 ---@field send_turn fun(text: string)
----@field interrupt_turn fun()
 ---@field stop_session fun()
 
 ---@alias vimmune.Event table
@@ -65,13 +65,14 @@ local M = {}
 M.adapters = {
   claude = require("vimmune.provider.claude"),
   codex = require("vimmune.provider.codex"),
+  agy = require("vimmune.provider.agy"),
 }
+
+local ORDER = { "claude", "codex", "agy" }
 
 ---@return string[]
 function M.list()
-  local ids = vim.tbl_keys(M.adapters)
-  table.sort(ids)
-  return ids
+  return ORDER
 end
 
 function M.get(id)
@@ -110,20 +111,10 @@ function M.models(id, cb)
   end)
 end
 
--- Every provider's models, asked in parallel
----@param cb fun(catalog: table<string, vimmune.Model[]>, errors: table<string, string>)
-function M.catalog(cb)
-  local ids = M.list()
-  local catalog, errors, left = {}, {}, #ids
-  for _, id in ipairs(ids) do
-    M.models(id, function(models, err)
-      catalog[id], errors[id] = models, (not models) and (err or "no models") or nil
-      left = left - 1
-      if left == 0 then
-        cb(catalog, errors)
-      end
-    end)
-  end
+-- Whether the provider's CLI is installed at all, without running it
+function M.installed(id)
+  local adapter = M.adapters[id]
+  return adapter ~= nil and vim.fn.executable(M.options(id).cmd or id) == 1
 end
 
 -- Starts a session on one provider; every event it emits is tagged with the

@@ -1,110 +1,138 @@
--- The two flows, audit and deep scan, and what happens with their verdicts.
+-- Audits: one plugin, one reviewer, one thread. A few run at a time and the
+-- rest wait in a queue.
 --
--- Audit: fetch -> list pending updates -> build the workspace -> one AI turn
--- reviews every update -> approved ones are installed at the exact reviewed
--- commit, blocked ones are pinned in vimmune.json.
+-- Update:   workspace with the diff and the new tree -> one AI turn -> a
+--           verdict on that commit. Approved ones wait for you (or for the
+--           guard) to install them; blocked ones are pinned in vimmune.json.
+-- Package:  the same for everything that is installed right now. A malicious
+--           one is quarantined in vimmune.json and uninstalled.
 --
--- Deep scan: a blocked plugin's installed version is reviewed as a whole
--- package, as a follow-up turn in the same thread when there is one. If it
--- fails, the package is quarantined in vimmune.json and uninstalled.
+-- One reviewer per plugin means a hostile diff can only argue its own case,
+-- and every verdict lands as soon as it is ready.
 local Thread = require("vimmune.thread")
+local history = require("vimmune.history")
 local lazy = require("vimmune.lazy")
 local prompt = require("vimmune.prompt")
 local provider = require("vimmune.provider")
+local status = require("vimmune.status")
 local store = require("vimmune.store")
 local workspace = require("vimmune.workspace")
 
 local M = {}
 
----@type vimmune.Thread?
-M.thread = nil
+---@type vimmune.Thread[] this session's audits, newest first
+M.threads = {}
+local queue = {} ---@type vimmune.Thread[]
+local running = 0
+local failures = 0 -- in a row
 
 local function cfg()
   return require("vimmune.config").options
 end
 
-local function ui()
-  return require("vimmune.ui")
-end
-
-local function plural(n, word)
-  return ("%d %s%s"):format(n, word, n == 1 and "" or "s")
-end
-
--- Runs fn over list with at most `limit` in flight, then calls done
-local function each(list, limit, fn, done)
-  local next_i, running, finished = 0, 0, 0
-  if #list == 0 then
-    return done()
-  end
-  local function pump()
-    while running < limit and next_i < #list do
-      next_i = next_i + 1
-      running = running + 1
-      fn(list[next_i], function()
-        running = running - 1
-        finished = finished + 1
-        if finished == #list then
-          done()
-        else
-          pump()
-        end
-      end)
+-- The audit of this plugin that has not finished yet
+---@param name string
+---@param kind? "update"|"package"
+---@return vimmune.Thread?
+function M.auditing(name, kind)
+  for _, t in ipairs(M.threads) do
+    if t.name == name and (not kind or t.kind == kind) and t:auditing() then
+      return t
     end
   end
-  pump()
 end
 
-local function compact_findings(findings)
+-- This session's last audit of that commit ended without a verdict
+---@param name string
+---@param kind "update"|"package"
+---@param commit? string
+function M.failed(name, kind, commit)
+  for _, t in ipairs(M.threads) do
+    if t.name == name and t.kind == kind and t.commit == commit then
+      return t.status == "failed" and not t.verdict
+    end
+  end
+  return false
+end
+
+---@return {running: integer, queued: integer}
+function M.counts()
+  return { running = running, queued = #queue }
+end
+
+-- The newest audit of a plugin: a live one, or the last one from history
+---@param name string
+---@param kind? "update"|"package"
+---@return vimmune.Thread?
+function M.latest(name, kind)
+  for _, t in ipairs(M.threads) do
+    if t.name == name and (not kind or t.kind == kind) then
+      return t
+    end
+  end
+  for _, e in ipairs(history.list()) do
+    if e.name == name and (not kind or e.kind == kind) then
+      return M.open(e.id)
+    end
+  end
+end
+
+-- An audit by id, live or read back from history
+---@param id string
+---@return vimmune.Thread?
+function M.open(id)
+  for _, t in ipairs(M.threads) do
+    if t.id == id then
+      return t
+    end
+  end
+  local entry, body = history.load(id)
+  return entry and body and Thread.restore(entry, body) or nil
+end
+
+local function in_use()
   local ret = {}
-  for i, f in ipairs(findings or {}) do
-    if i > 10 then
-      break
+  for _, t in ipairs(M.threads) do
+    if t.ws and t:active() then
+      ret[t.ws] = true
     end
-    ret[#ret + 1] = {
-      severity = f.severity,
-      category = f.category,
-      file = f.file,
-      line = tonumber(f.line),
-      detail = f.detail,
-    }
   end
   return ret
 end
 
-local function record(thread, v, extra)
-  return vim.tbl_extend("force", {
-    risk = v.risk,
-    summary = v.summary,
-    findings = #v.findings > 0 and compact_findings(v.findings) or nil,
-    provider = thread.provider,
-    model = thread.model,
-    date = os.date("%Y-%m-%d"),
-  }, extra)
+local function stop_session(thread)
+  local session = thread.session
+  if session then
+    thread.session, thread.listening = nil, nil
+    session.stop_session()
+  end
 end
 
--- A review keeps the model and effort it started with, even if the picker
--- changes them while it runs
-local function new_thread(kind, id)
-  local thread = Thread.new(kind, id)
-  thread.options = vim.deepcopy(provider.options(id))
-  return thread
+function M.stop_all()
+  queue = {}
+  for _, t in ipairs(M.threads) do
+    stop_session(t)
+  end
 end
 
 ---@param thread vimmune.Thread
----@param read_dirs string[]
-local function start_session(thread, read_dirs)
+---@param plugin LazyPlugin
+local function start_session(thread, plugin)
+  -- a session that was let go can still have an exit to report
+  local me = {}
+  thread.listening = me
   local session, err = provider.start_session(thread.provider, {
     cwd = thread.ws,
     instructions = prompt.instructions,
-    read_dirs = read_dirs,
+    read_dirs = { plugin.dir },
     options = thread.options,
   }, function(ev)
-    thread:apply(ev)
+    if thread.listening == me then
+      thread:apply(ev)
+    end
   end)
   if not session then
     thread:notice("Could not start " .. thread.provider .. ": " .. tostring(err), "error")
-    thread:set_phase(nil, "failed")
     return false
   end
   thread.session = session
@@ -119,336 +147,426 @@ local function send(thread, purpose, title, text, extra)
   thread.session.send_turn(text)
 end
 
-function M.stop_session(thread)
-  if thread and thread.session then
-    thread.session.stop_session()
-    thread.session = nil
+local pump
+
+-- An audit is over: free its place, keep it, and let the next one in
+---@param thread vimmune.Thread
+---@param state "idle"|"stopped"|"failed"
+local function finish(thread, state)
+  thread.phase = nil
+  thread.status = state
+  running = running - 1
+  stop_session(thread)
+  history.record(thread)
+  failures = state == "failed" and failures + 1 or 0
+  if failures >= 2 and #queue > 0 then
+    -- logged out, out of quota, offline: the rest would fail the same way
+    local dropped = queue
+    queue, failures = {}, 0
+    for _, t in ipairs(dropped) do
+      t.status = "stopped"
+      t:notice("Not started: the audits before it kept failing.", "warn")
+    end
+    vim.notify(
+      ("vimmune: two audits failed in a row, so %d more were not started. Press A in :Lazy to see why."):format(#dropped),
+      vim.log.levels.ERROR
+    )
+  end
+  thread:changed()
+  status.changed()
+  pump()
+end
+
+---@param thread vimmune.Thread
+local function begin(thread)
+  local plugin = lazy.get(thread.name)
+  thread.provider = cfg().provider
+  -- an audit keeps the model it started with, even if the picker changes it
+  thread.options = vim.deepcopy(provider.options(thread.provider))
+  thread.started = vim.uv.now()
+  if not plugin then
+    thread:notice(thread.name .. " is not in your config anymore.", "error")
+    return finish(thread, "failed")
+  end
+  thread.ws = workspace.create(thread.id, in_use())
+  thread:set_phase(thread.kind == "update" and "Collecting the diff" or "Listing every file", "preparing")
+  status.changed()
+
+  local function review(title, text)
+    if thread.status == "stopped" then
+      return finish(thread, "stopped")
+    end
+    if not start_session(thread, plugin) then
+      return finish(thread, "failed")
+    end
+    thread:set_phase("Reviewing")
+    send(thread, "audit", ("%s · %.1f KB"):format(title, #text / 1024), text)
+  end
+
+  if thread.kind == "update" then
+    local u = thread.update
+    workspace.prepare_update(thread.ws, u, function()
+      thread.signals = u.signals
+      local earlier = store.read().pinned[thread.name]
+      review("Audit this update", prompt.update(u, thread.ws, cfg().inline_diff_kb * 1024, earlier))
+    end)
+  else
+    workspace.prepare_scan(thread.ws, thread.name, plugin.dir, function(inv)
+      thread.signals = inv.signals
+      local pinned = store.read().pinned[thread.name]
+      review("Audit the whole package", prompt.package(plugin, thread.commit, inv, pinned and pinned.summary))
+    end)
   end
 end
 
----@param opts? {provider?: string}
-function M.audit(opts)
-  opts = opts or {}
-  local current = M.thread
-  if current and current:active() and not opts.provider then
-    return ui().open(current)
+pump = function()
+  while running < math.max(1, cfg().parallel) and #queue > 0 do
+    running = running + 1
+    begin(table.remove(queue, 1))
   end
-  M.stop_session(current)
+end
 
-  local thread = new_thread("audit", opts.provider or cfg().provider)
-  M.thread = thread
-  ui().open(thread)
-  thread:set_phase("Fetching updates")
-
-  lazy.check(function()
-    if thread.status == "stopped" then
-      return
-    end
-    local pinned = store.read().pinned
-    local updates = lazy.pending(pinned)
-    thread.updates = updates
-    if #updates == 0 then
-      thread:notice("Every plugin is up to date. Nothing to audit.", "ok")
-      return thread:set_phase(nil, "idle")
-    end
-    for _, u in ipairs(updates) do
-      thread.state[u.name] = "preparing"
-    end
-    thread:set_phase("Preparing " .. plural(#updates, "update"))
-    thread.ws = workspace.create("audit")
-    each(updates, 4, function(u, done)
-      workspace.prepare_update(thread.ws, u, function()
-        thread.state[u.name] = "reviewing"
-        thread:changed()
-        done()
-      end)
-    end, function()
-      if thread.status == "stopped" then
-        return
+-- Queues one audit per plugin and returns their threads. A plugin whose audit
+-- is still going keeps that one.
+---@param names string[]
+---@param kind "update"|"package"
+---@return vimmune.Thread[]
+function M.start(names, kind)
+  lazy.ensure()
+  local threads = {}
+  for _, name in ipairs(names) do
+    local thread = M.auditing(name, kind)
+    local installed, update = lazy.installed[name], lazy.updates[name]
+    if not thread and installed and (kind == "package" or update) then
+      thread = Thread.new(kind, name, cfg().provider)
+      if kind == "update" then
+        -- its own copy: a refresh replaces the list while the audit runs
+        thread.update = vim.tbl_extend("force", {}, update)
       end
-      local dirs = vim.tbl_map(function(u)
-        return u.plugin.dir
-      end, updates)
-      if not start_session(thread, dirs) then
-        return
-      end
-      thread:set_phase("Reviewing " .. plural(#updates, "update"))
-      local text = prompt.audit(updates, pinned, cfg().inline_diff_kb * 1024)
-      send(thread, "audit", ("Audit %s · %.1f KB"):format(plural(#updates, "update"), #text / 1024), text)
-    end)
-  end)
+      thread.commit = kind == "update" and update.to or installed.commit
+      thread.hold = #names > 1
+      table.insert(M.threads, 1, thread)
+      queue[#queue + 1] = thread
+    end
+    threads[#threads + 1] = thread
+  end
+  pump()
+  status.changed()
+  return threads
 end
 
 ---@param thread vimmune.Thread
 ---@param turn vimmune.Turn
 function M.on_turn(thread, turn)
-  thread.phase = nil
-  if turn.purpose == "audit" then
-    M.on_audit(thread, turn)
-  elseif turn.purpose == "scan" then
-    M.on_scan(thread, turn)
+  if turn.purpose == "chat" then
+    stop_session(thread)
+    thread.phase = nil
+    history.record(thread)
+    return thread:changed()
   end
-  thread:changed()
-end
-
----@param thread vimmune.Thread
----@param turn vimmune.Turn
-function M.on_audit(thread, turn)
-  local names = vim.tbl_map(function(u)
-    return u.name
-  end, thread.updates)
-  if turn.state ~= "completed" then
-    for _, name in ipairs(names) do
-      thread.state[name] = thread.verdicts[name] and thread.state[name] or "unreviewed"
-    end
-    return thread:notice("The audit did not finish, so nothing was installed or pinned.", "error")
+  if turn.state == "interrupted" then
+    return finish(thread, "stopped")
+  elseif turn.state ~= "completed" then
+    thread:notice("The audit did not finish, so there is no verdict.", "error")
+    return finish(thread, "failed")
   end
-  local verdicts, err = prompt.parse(thread:turn_text(turn), names)
-  if not verdicts then
-    if not turn.retried then
+  local verdicts, err = prompt.parse(thread:turn_text(turn), { thread.name })
+  local v = verdicts and verdicts[thread.name]
+  if not v then
+    if not turn.retried and thread.session then
       return send(
         thread,
         "audit",
         "Ask for the verdict block",
-        ("Your reply has no valid vimmune verdict block (%s). Reply with only that block now, covering: %s."):format(
-          err,
-          table.concat(names, ", ")
+        ("Your reply has no valid vimmune verdict for %s (%s). Reply with only that block now."):format(
+          thread.name,
+          err or "its entry is missing"
         ),
         { retried = true }
       )
     end
-    for _, name in ipairs(names) do
-      thread.state[name] = "unreviewed"
-    end
-    return thread:notice("The reviewer gave no usable verdict, so nothing was installed or pinned.", "error")
+    thread:notice("The reviewer gave no usable verdict, so this counts as not audited.", "error")
+    return finish(thread, "failed")
   end
-
-  local approved, blocked = {}, {}
-  for _, u in ipairs(thread.updates) do
-    local v = verdicts[u.name]
-    thread.verdicts[u.name] = v
-    if not v then
-      thread.state[u.name] = "unreviewed"
-    elseif v.verdict == "approve" then
-      thread.state[u.name] = "approved"
-      approved[#approved + 1] = u
+  -- a pass that follows a block on the same commit has to say so
+  local before = history.find(thread.name, thread.commit, thread.update and thread.update.from)
+  thread.verdict = v
+  if v.verdict == "block" then
+    if thread.kind == "update" then
+      M.pin(thread)
     else
-      thread.state[u.name] = "blocked"
-      blocked[#blocked + 1] = u
+      M.condemn(thread)
     end
-  end
-
-  if #blocked > 0 then
-    store.update(function(data)
-      for _, u in ipairs(blocked) do
-        data.pinned[u.name] = record(thread, verdicts[u.name], {
-          source = lazy.source(u.plugin),
-          commit = u.from,
-          blocked = u.to,
-        })
-      end
-    end)
-    for _, u in ipairs(blocked) do
-      lazy.pin(u.plugin)
-    end
-    thread:notice(
-      ("%s pinned in %s. Press s on one to deep-scan the version you have installed."):format(
-        plural(#blocked, "blocked update"),
-        vim.fn.fnamemodify(store.path(), ":~")
-      ),
-      "warn"
-    )
-  end
-  local missing = #thread.updates - #approved - #blocked
-  if missing > 0 then
-    thread:notice(plural(missing, "update") .. " got no verdict and stay as they are.", "warn")
-  end
-  if #approved == 0 then
-    return
-  end
-  if cfg().auto_update then
-    M.apply(thread)
   else
-    thread:notice(("Press a to install %s."):format(plural(#approved, "approved update")), "info")
+    if before and before.verdict == "block" then
+      v.summary = ("Passed on a second audit; the one before (%s, %s) blocked it. %s"):format(
+        os.date("%Y-%m-%d", before.time),
+        before.model or before.provider,
+        v.summary
+      )
+    end
+    if thread.kind == "update" then
+      M.unpin(thread)
+    end
   end
+  finish(thread, "idle")
 end
 
--- Installs the approved updates at the commits that were reviewed
----@param thread? vimmune.Thread
-function M.apply(thread)
-  thread = thread or M.thread
-  if not thread or thread:active() then
+-- What vimmune.json keeps about a verdict
+local function record(thread, extra)
+  local v = thread.verdict
+  local findings = {}
+  for i, f in ipairs(v.findings) do
+    if i <= 10 and type(f) == "table" then
+      findings[i] = {
+        severity = f.severity,
+        category = f.category,
+        file = f.file,
+        line = tonumber(f.line),
+        detail = f.detail,
+      }
+    end
+  end
+  return vim.tbl_extend("force", {
+    risk = v.risk,
+    summary = v.summary,
+    findings = #findings > 0 and findings or nil,
+    provider = thread.provider,
+    model = thread.model,
+    date = os.date("%Y-%m-%d"),
+  }, extra)
+end
+
+-- Holds a plugin where it is: for lazy's next starts through vimmune.spec,
+-- and for the rest of this session
+---@param thread vimmune.Thread
+function M.pin(thread)
+  local plugin = lazy.get(thread.name)
+  if not plugin then
     return
   end
-  local list = {}
-  for _, u in ipairs(thread.updates) do
-    if thread.state[u.name] == "approved" then
-      list[#list + 1] = u
-      thread.state[u.name] = "installing"
-    end
-  end
-  if #list == 0 then
-    return vim.notify("vimmune: no approved updates waiting", vim.log.levels.INFO)
-  end
-  -- an approval releases an earlier pin
   store.update(function(data)
-    for _, u in ipairs(list) do
-      data.pinned[u.name] = nil
-    end
+    data.allowed[thread.name] = nil
+    data.pinned[thread.name] = record(thread, {
+      source = lazy.source(plugin),
+      commit = thread.update.from,
+      blocked = thread.update.to,
+    })
   end)
-  thread:set_phase("Installing " .. plural(#list, "approved update"), "running")
-  lazy.apply(list, function(results)
-    local ok = 0
-    for _, r in ipairs(results) do
-      if r.ok then
-        ok = ok + 1
-        thread.state[r.name] = "installed"
-      else
-        thread.state[r.name] = "failed"
-        thread:notice(r.name .. " did not update: " .. tostring(r.error), "error")
-      end
-    end
-    thread:notice(("Installed %d of %s."):format(ok, plural(#list, "approved update")), ok == #list and "ok" or "warn")
-    thread:set_phase(nil, "idle")
-  end)
-end
-
----@param name string
-function M.scan(name)
-  local plugin = lazy.get(name)
-  if not plugin or not plugin._.installed or plugin._.is_local then
-    return vim.notify("vimmune: " .. name .. " is not an installed git plugin", vim.log.levels.ERROR)
-  end
-  local thread = M.thread
-  if thread and thread:active() then
-    return vim.notify("vimmune: wait for the current review to finish (or stop it with <C-c>)", vim.log.levels.WARN)
-  end
-  -- continue in the audit's thread when this plugin was part of it: the
-  -- reviewer keeps the context of why the update was blocked
-  local reuse = thread and thread.session and thread.kind == "audit" and thread:update(name) ~= nil
-  if not reuse then
-    M.stop_session(thread)
-    thread = new_thread("scan", cfg().provider)
-    thread.ws = workspace.create("scan")
-    M.thread = thread
-    if not start_session(thread, { plugin.dir }) then
-      return ui().open(thread)
-    end
-  end
-  ui().open(thread)
-  thread.state[name] = "scanning"
-  thread:set_phase("Listing every file of " .. name, "preparing")
-  workspace.prepare_scan(thread.ws, name, plugin.dir, function(inv)
-    if thread.status == "stopped" then
-      return
-    end
-    thread.inventory = thread.inventory or {}
-    thread.inventory[name] = inv
-    local pinned = store.read().pinned[name]
-    local reason = pinned and pinned.summary or (thread.verdicts[name] and thread.verdicts[name].summary)
-    thread:set_phase("Deep-scanning " .. name)
-    send(thread, "scan", "Deep scan " .. name, prompt.scan(name, plugin, inv, reason), { target = name })
-  end)
-end
-
----@param thread vimmune.Thread
----@param turn vimmune.Turn
-function M.on_scan(thread, turn)
-  local name = turn.target
-  if turn.state ~= "completed" then
-    thread.state[name] = "unscanned"
-    return thread:notice("The deep scan of " .. name .. " did not finish. Nothing was removed.", "error")
-  end
-  local verdicts, err = prompt.parse(thread:turn_text(turn), { name })
-  local v = verdicts and verdicts[name]
-  if not v then
-    thread.state[name] = "unscanned"
-    return thread:notice("The deep scan gave no usable verdict (" .. tostring(err or "missing entry") .. "). Nothing was removed.", "error")
-  end
-  thread.scans[name] = v
-  if v.verdict == "approve" then
-    thread.state[name] = thread.state[name] == "scanning" and "clean" or thread.state[name]
-    local pinned = store.read().pinned[name]
-    return thread:notice(
-      "The installed version of " .. name .. " looks clean." .. (pinned and " Its update stays pinned." or ""),
-      "ok"
+  lazy.pin(plugin)
+  lazy.refresh()
+  if lazy.installed[thread.name] and lazy.installed[thread.name].commit == thread.commit then
+    -- installed without waiting for this
+    thread:notice("Blocked, and already installed. Press X to go back to the version before it.", "error")
+    return vim.notify(
+      ("vimmune: %s was blocked, and you already installed it. Press A in :Lazy, then X to go back."):format(thread.name),
+      vim.log.levels.ERROR
     )
   end
+  thread:notice("Blocked. lazy keeps the version you have; press s to audit that one too.", "warn")
+end
 
+-- A newer audit passed the commit an earlier one blocked
+---@param thread vimmune.Thread
+function M.unpin(thread)
+  local pinned = store.read().pinned[thread.name]
+  if not pinned or pinned.blocked ~= thread.commit then
+    return
+  end
+  store.update(function(data)
+    data.pinned[thread.name] = nil
+  end)
+  local plugin = lazy.get(thread.name)
+  if plugin then
+    plugin.pin = false
+  end
+  lazy.refresh()
+end
+
+-- A whole package came out malicious. The scan of one plugin acts on it right
+-- away; when many run at once a wrong verdict could take out plugins nobody is
+-- watching, so those wait for you.
+---@param thread vimmune.Thread
+function M.condemn(thread)
+  if thread.hold or not cfg().auto_uninstall then
+    return thread:notice("Looks malicious. Press X to quarantine and uninstall it.", "error")
+  end
+  M.quarantine(thread)
+end
+
+---@param thread vimmune.Thread a package audit that ended in a block
+function M.quarantine(thread)
+  local name = thread.name
   local plugin = lazy.get(name)
   if not plugin then
     return
   end
-  local info = require("lazy.manage.git").info(plugin.dir)
   store.update(function(data)
     data.pinned[name] = nil
-    data.quarantined[name] = record(thread, v, { source = lazy.source(plugin), commit = info and info.commit })
+    data.quarantined[name] = record(thread, { source = lazy.source(plugin), commit = thread.commit })
   end)
-  thread.state[name] = "quarantined"
-  if not cfg().auto_uninstall then
-    return thread:notice(
-      name .. " is quarantined: lazy disables it from the next start. Run :Lazy clean to delete it now.",
-      "error"
-    )
-  end
-  thread:set_phase("Uninstalling " .. name, "running")
-  lazy.uninstall(plugin, function(ok, uerr)
-    thread:set_phase(nil, "idle")
-    if not ok then
-      return thread:notice("Could not uninstall " .. name .. ": " .. tostring(uerr), "error")
+  thread:notice("Uninstalling " .. name .. "…", "warn")
+  lazy.uninstall(plugin, function(ok, err)
+    lazy.refresh()
+    if ok then
+      thread:notice(
+        "Uninstalled and quarantined in vimmune.json, so lazy will not install it again. Remove it from your config, and restart Neovim: code it already loaded is still running.",
+        "error"
+      )
+    else
+      thread:notice("Quarantined, but it could not be uninstalled: " .. tostring(err), "error")
     end
-    thread.state[name] = "uninstalled"
-    thread:notice(
-      ("Uninstalled %s and quarantined it in vimmune.json, so lazy will not install it again. Remove it from your config, and restart Neovim: code it already loaded is still running."):format(
-        name
-      ),
-      "error"
-    )
+    history.record(thread)
+    status.changed()
   end)
 end
 
--- A follow-up question in the current thread
-function M.ask(text)
-  local thread = M.thread
-  if not thread or not thread.session then
-    return vim.notify("vimmune: no live review thread to ask", vim.log.levels.WARN)
+-- Installs pending updates that may go in, at exactly the audited commits
+---@param names string[]
+---@param note? string added to the one message at the end
+function M.install(names, note)
+  local data, list = store.read(), {}
+  for _, name in ipairs(names) do
+    local u = lazy.updates[name]
+    if u and status.update(u, data).go then
+      list[#list + 1] = u
+    end
   end
-  if thread:active() then
-    return vim.notify("vimmune: wait for the reviewer to finish this turn", vim.log.levels.WARN)
-  end
-  send(thread, "chat", text, text)
-end
-
-function M.stop()
-  local thread = M.thread
-  if not thread then
+  if #list == 0 then
+    if note then
+      vim.notify("vimmune: nothing was updated. " .. note, vim.log.levels.WARN)
+    end
     return
   end
-  if thread.turn and thread.session then
-    thread.session.interrupt_turn()
+  for _, u in ipairs(list) do
+    status.updating[u.name] = true
+  end
+  -- an approval releases an earlier pin; what you released stays on record
+  store.update(function(d)
+    for _, u in ipairs(list) do
+      d.pinned[u.name] = nil
+      if d.allowed[u.name] ~= u.to then
+        d.allowed[u.name] = nil
+      end
+    end
+  end)
+  status.changed()
+  lazy.apply(list, function(results)
+    lazy.refresh()
+    local failed = {}
+    for _, r in ipairs(results) do
+      status.updating[r.name] = nil
+      if not r.ok then
+        failed[#failed + 1] = "- " .. r.name .. ": " .. tostring(r.error)
+      end
+    end
+    local done = #results - #failed
+    vim.notify(
+      ("vimmune: updated %d plugin%s"):format(done, done == 1 and "" or "s")
+        .. (note and (". " .. note) or "")
+        .. (#failed > 0 and ("\nFailed:\n" .. table.concat(failed, "\n")) or ""),
+      #failed > 0 and vim.log.levels.ERROR or note and vim.log.levels.WARN or vim.log.levels.INFO
+    )
+    status.changed()
+  end)
+end
+
+-- Puts back the version before a blocked update that got installed anyway
+---@param name string
+function M.go_back(name)
+  local plugin, entry = lazy.get(name), status.package(name).entry
+  if not (plugin and entry and entry.from) then
+    return
+  end
+  status.updating[name] = true
+  status.changed()
+  lazy.apply({ { name = name, plugin = plugin, to = entry.from } }, function(results)
+    status.updating[name] = nil
+    plugin = lazy.get(name)
+    if plugin and store.read().pinned[name] then
+      lazy.pin(plugin)
+    end
+    lazy.refresh()
+    local r = results[1]
+    vim.notify(
+      r.ok and ("vimmune: %s is back at %s. Restart Neovim: what it already loaded is still running."):format(name, entry.from:sub(1, 7))
+        or ("vimmune: could not go back: " .. tostring(r.error)),
+      r.ok and vim.log.levels.WARN or vim.log.levels.ERROR
+    )
+    status.changed()
+  end)
+end
+
+-- A follow-up question, on any audit: a live one or one from history
+---@param thread vimmune.Thread
+---@param text string
+function M.ask(thread, text)
+  if thread:active() then
+    return vim.notify("vimmune: wait for the reviewer to finish", vim.log.levels.WARN)
+  end
+  local plugin = lazy.get(thread.name)
+  if not plugin then
+    return vim.notify("vimmune: " .. thread.name .. " is not in your config anymore", vim.log.levels.WARN)
+  end
+  if not vim.tbl_contains(M.threads, thread) then
+    table.insert(M.threads, thread)
+  end
+  local full = prompt.followup(thread, text)
+  thread.provider = cfg().provider
+  thread.options = vim.deepcopy(provider.options(thread.provider))
+  if not (thread.ws and vim.uv.fs_stat(thread.ws)) then
+    thread.ws = workspace.create(thread.id, in_use())
+  end
+  if not start_session(thread, plugin) then
+    return
+  end
+  thread:request("chat", text, text)
+  thread.session.send_turn(full)
+end
+
+---@param thread vimmune.Thread
+function M.stop(thread)
+  if thread.status == "queued" then
+    queue = vim.tbl_filter(function(t)
+      return t ~= thread
+    end, queue)
+    thread.status = "stopped"
+    thread:notice("Taken out of the queue.", "warn")
+    status.changed()
   elseif thread.status == "preparing" then
-    thread:set_phase(nil, "stopped")
-    thread:notice("Stopped.", "warn")
+    -- begin() sees this when the workspace is ready
+    thread:set_phase("Stopping", "stopped")
+  elseif thread.turn and thread.session then
+    -- its exit comes back as an interrupted turn
+    thread.session.stop_session()
+    thread:set_phase("Stopping")
   end
 end
 
--- Removes a plugin from vimmune.json, undoing a pin or a quarantine
+-- Undoes a pin or a quarantine. The blocked commit is remembered as allowed,
+-- so the next audit does not simply block it again.
+---@param name string
 function M.release(name)
   local found
   store.update(function(data)
-    found = data.pinned[name] or data.quarantined[name]
-    data.pinned[name] = nil
-    data.quarantined[name] = nil
+    local pin = data.pinned[name]
+    found = pin or data.quarantined[name]
+    if pin then
+      data.allowed[name] = pin.blocked
+    end
+    data.pinned[name], data.quarantined[name] = nil, nil
   end)
   if not found then
-    return vim.notify("vimmune: " .. name .. " is not pinned or quarantined", vim.log.levels.WARN)
+    return vim.notify("vimmune: " .. name .. " is not blocked or quarantined", vim.log.levels.WARN)
   end
   local plugin = lazy.get(name)
   if plugin then
     plugin.pin = false
   end
   pcall(require("lazy.core.plugin").load)
-  vim.notify("vimmune: released " .. name .. ". Lazy can update or install it again.", vim.log.levels.INFO)
+  lazy.refresh()
+  status.changed()
+  vim.notify("vimmune: released " .. name .. ". lazy can update or install it again.", vim.log.levels.INFO)
 end
 
 return M

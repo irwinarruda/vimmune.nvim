@@ -17,21 +17,27 @@ local function guarded()
   return names
 end
 
+local function needs_plugin(sub, fn)
+  return function(names)
+    if #names == 0 then
+      return vim.notify("vimmune: :Vimmune " .. sub .. " <plugin>", vim.log.levels.ERROR)
+    end
+    fn(names)
+  end
+end
+
 local commands = {
-  audit = function()
-    require("vimmune").audit()
+  audit = function(names)
+    require("vimmune").audit(#names > 0 and names or nil)
   end,
-  scan = function(arg)
-    if not arg then
-      return vim.notify("vimmune: :Vimmune scan <plugin>", vim.log.levels.ERROR)
-    end
-    require("vimmune").scan(arg)
-  end,
-  release = function(arg)
-    if not arg then
-      return vim.notify("vimmune: :Vimmune release <plugin>", vim.log.levels.ERROR)
-    end
-    require("vimmune").release(arg)
+  scan = needs_plugin("scan", function(names)
+    require("vimmune").scan(names)
+  end),
+  release = needs_plugin("release", function(names)
+    require("vimmune").release(names[1])
+  end),
+  history = function()
+    require("vimmune").open({ tab = "history" })
   end,
   model = function()
     require("vimmune").pick_model()
@@ -39,29 +45,26 @@ local commands = {
 }
 
 vim.api.nvim_create_user_command("Vimmune", function(cmd)
-  local sub, arg = cmd.fargs[1], cmd.fargs[2]
+  local sub = cmd.fargs[1]
   if not sub then
     return require("vimmune").open()
   end
   if not commands[sub] then
     return vim.notify("vimmune: unknown subcommand " .. sub, vim.log.levels.ERROR)
   end
-  commands[sub](arg)
+  commands[sub](vim.list_slice(cmd.fargs, 2))
 end, {
   nargs = "*",
-  desc = "vimmune: audit plugin updates",
+  desc = "vimmune: audit plugins and their updates",
   complete = function(_, line)
     local parts = vim.split(line, "%s+")
-    if #parts <= 2 then
-      return vim.tbl_filter(function(c)
-        return c:find(parts[2] or "", 1, true) == 1
-      end, vim.tbl_keys(commands))
+    local list = vim.tbl_keys(commands)
+    if #parts > 2 then
+      list = (parts[2] == "scan" or parts[2] == "audit") and plugins() or parts[2] == "release" and guarded() or {}
     end
-    local list = parts[2] == "scan" and plugins()
-      or parts[2] == "release" and guarded()
-      or {}
+    table.sort(list)
     return vim.tbl_filter(function(c)
-      return c:find(parts[3] or "", 1, true) == 1
+      return c:find(parts[#parts], 1, true) == 1
     end, list)
   end,
 })

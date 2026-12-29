@@ -8,6 +8,9 @@ vim.opt.rtp:prepend(root)
 local tmp = vim.fn.tempname()
 vim.fn.mkdir(tmp, "p")
 vim.g.vimmune_lockfile = tmp .. "/vimmune.json"
+require("vimmune.history").dir = function()
+  return tmp .. "/history"
+end
 -- keep the model picker's choice out of the real state dir
 require("vimmune.config").selection_path = function()
   return tmp .. "/selection.json"
@@ -136,7 +139,7 @@ test("verdict parsing", function()
   eq(prompt.strip("Hi.\n\n```vimmune\n{}\n```"), "Hi.")
 end)
 
-test("audit prompt inlines diffs with a safe fence", function()
+test("prompts inline diffs with a safe fence", function()
   local prompt = require("vimmune.prompt")
   local u = {
     name = "p",
@@ -148,16 +151,16 @@ test("audit prompt inlines diffs with a safe fence", function()
     diff = "+```lua\n+x\n+```",
     signals = {},
   }
-  local text = prompt.audit({ u }, {}, 1024)
+  local text = prompt.update(u, "/ws", 1024)
   truthy(text:find("````diff", 1, true), "fence is longer than the diff's backticks")
-  local big = prompt.audit({ u }, {}, 2)
-  truthy(big:find("p/update.diff", 1, true), "over budget points to the file")
+  truthy(prompt.update(u, "/ws", 2):find("read `/ws/p/update.diff`", 1, true), "over budget points to the file")
+  truthy(prompt.update(u, "/ws", 2, { blocked = "3333333", summary = "It phoned home." }):find("3333333: It phoned home.", 1, true))
 end)
 
 local function run_session(id, options, prompt_text)
   local provider = require("vimmune.provider")
   require("vimmune.config").setup({ providers = { [id] = options } })
-  local thread = require("vimmune.thread").new("audit", id)
+  local thread = require("vimmune.thread").new("update", "alpha", id)
   local done = false
   thread.on_turn_completed = function()
     done = true
@@ -216,6 +219,31 @@ test("claude adapter locks the reviewer down", function()
   end
 end)
 
+test("agy adapter maps its events and locks the reviewer down", function()
+  local thread = run_session("agy", { cmd = root .. "/tests/fake/agy" }, "x\n## alpha\n")
+  eq(thread.model, "gemini-4-neon")
+  local tool = by_kind(thread, "tool")[1]
+  eq({ tool.title, tool.detail, tool.output }, { "Read", "/ws/alpha/update.diff", "3 lines" })
+  eq(thread.usage, { context = 100, output = 7 })
+  local v = assert(require("vimmune.prompt").parse(thread:turn_text(thread.items[1].turn), { "alpha" }))
+  eq(v.alpha.verdict, "approve")
+  local agent = table.concat(vim.fn.readfile(tmp .. "/.agents/agents/vimmune.md"), "\n")
+  truthy(agent:find("excludeDefaultComponents: true\ntools:\n  - read_file\n---\nbe careful", 1, true), agent)
+
+  local agy = require("vimmune.provider.agy")
+  local input = { cwd = tmp, instructions = "x", read_dirs = { "/a" }, options = { model = "gemini-4-neon", effort = "high" } }
+  local joined = table.concat(agy.args(input), " ")
+  for _, flag in ipairs({ "--sandbox", "--disable-slash-commands", "--agent vimmune", "--model gemini-4-neon --effort high" }) do
+    truthy(joined:find(flag, 1, true), "missing " .. flag)
+  end
+  truthy(not joined:find("--add-dir", 1, true), "a workspace would run the plugin's hooks")
+  local rules = agy.settings(input).permissions
+  eq(rules.allow, { "read_file(" .. vim.uv.fs_realpath(tmp) .. ")", "read_file(/a)" })
+  for _, rule in ipairs({ "command(*)", "write_file(*)", "read_url(*)", "mcp(*)" }) do
+    truthy(vim.tbl_contains(rules.deny, rule), "missing " .. rule)
+  end
+end)
+
 test("codex adapter speaks app-server JSON-RPC", function()
   local thread = run_session("codex", { cmd = root .. "/tests/fake/codex", effort = "high" }, "x\n## alpha\n")
   eq(thread.model, "big", "picks the account's default model when none is set")
@@ -262,6 +290,9 @@ test("adapters list the account's models", function()
   truthy(codex[2].default)
   eq(codex[2].default_effort, "medium")
   eq(codex[2].efforts, { "low", "medium", "high" })
+  local agy = list("agy")
+  eq(agy[2], { id = "gemini-4-neon", name = "Gemini Neon", default = false, efforts = { "low", "high" } })
+  eq(agy[3], { id = "claude-sonnet-5-5", name = "Claude Sonnet 5.5", default = false, efforts = {} })
 end)
 
 test("the model choice is saved and survives setup", function()
@@ -281,24 +312,57 @@ test("the model choice is saved and survives setup", function()
   config.setup({})
 end)
 
-test("ui renders a thread without errors", function()
-  require("vimmune.config").setup({})
-  local ui = require("vimmune.ui")
-  ui.colors()
-  local thread = run_session("claude", { cmd = root .. "/tests/fake/claude" }, "x\n## alpha\n")
-  thread.updates = { { name = "alpha", plugin = {}, from = "aaaaaaa1", to = "bbbbbbb2", commits = {}, adds = 3, dels = 1, signals = {} } }
-  thread.state.alpha = "approved"
-  thread.verdicts.alpha = { plugin = "alpha", verdict = "approve", risk = "none", summary = "fine", findings = {} }
-  ui.open(thread)
-  ui.render()
-  local lines = vim.api.nvim_buf_get_lines(ui.state().buf, 0, -1, false)
-  local text = table.concat(lines, "\n")
-  truthy(text:find("vimmune", 1, true))
-  truthy(text:find("alpha", 1, true))
-  truthy(text:find("Thought", 1, true))
-  truthy(text:find("Read", 1, true))
-  truthy(not text:find("```vimmune", 1, true), "the verdict block is hidden from the reply")
-  ui.close()
+test("favorites are kept next to the model choice", function()
+  local config = require("vimmune.config")
+  config.select("claude", "small", "high", "Small")
+  config.toggle_favorite("agy/gemini-4-neon")
+  config.toggle_favorite("claude/")
+  config.toggle_favorite("claude/")
+  eq(config.favorites(), { ["agy/gemini-4-neon"] = true })
+  eq(config.options.providers.claude.name, "Small")
+  vim.fn.delete(config.selection_path())
+  config.setup({})
+end)
+
+test("a follow-up keeps its own items, even when ids start over", function()
+  local thread = require("vimmune.thread").new("update", "alpha", "agy")
+  for i, words in ipairs({ "first", "second" }) do
+    thread:request("chat", "t", "q" .. i)
+    thread:apply({ type = "content.delta", item_id = "agy-1", stream_kind = "assistant_text", delta = words })
+    thread:apply({ type = "turn.completed", state = "completed" })
+  end
+  eq(vim.tbl_map(function(i)
+    return i.text
+  end, by_kind(thread, "message")), { "first", "second" })
+end)
+
+test("a reviewer that dies mid-turn still ends the turn", function()
+  local thread = require("vimmune.thread").new("update", "alpha", "codex")
+  local state
+  thread.on_turn_completed = function(turn)
+    state = turn.state
+  end
+  thread:request("audit", "t", "q")
+  thread:apply({ type = "session.exited", code = 1 })
+  eq(state, "failed")
+  eq(thread:active(), false)
+end)
+
+test("history keeps verdicts by commit and reopens threads", function()
+  local history = require("vimmune.history")
+  local thread = require("vimmune.thread").new("update", "alpha", "claude")
+  thread.commit, thread.update = "bbb", { name = "alpha", from = "aaa", to = "bbb" }
+  thread:push({ kind = "message", text = "All read." })
+  thread.verdict = { plugin = "alpha", verdict = "approve", risk = "none", summary = "ok", findings = {} }
+  thread.status = "idle"
+  history.record(thread)
+  eq(history.find("alpha", "bbb", "aaa").verdict, "approve")
+  eq(history.find("alpha", "bbb", "zzz"), nil, "an update's verdict covers only its own step")
+  eq(history.find("alpha", "bbb").summary, "ok", "the installed commit was reached through it")
+  eq(history.find("alpha", "aaa"), nil)
+  local again = require("vimmune.review").open(thread.id)
+  eq({ again.name, again.items[1].text, again.verdict.verdict }, { "alpha", "All read.", "approve" })
+  eq(again:active(), false)
 end)
 
 print(("\n%d passed, %d failed"):format(passed, failed))

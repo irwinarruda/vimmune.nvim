@@ -1,7 +1,8 @@
 -- The security file, vimmune.json. It sits next to lazy-lock.json so it is
--- versioned with the config, and it holds two lists:
+-- versioned with the config, and it holds three lists:
 --   pinned       updates that failed an audit; lazy keeps the plugin where it is
 --   quarantined  packages whose installed code failed a deep scan; lazy disables them
+--   allowed      blocked commits you released by hand, so they are not blocked again
 --
 -- This module only uses vim.* APIs: vimmune.spec loads it by path while lazy
 -- parses specs, before vimmune itself is loaded.
@@ -12,10 +13,10 @@ function M.path()
 end
 
 local function empty()
-  return { pinned = {}, quarantined = {} }
+  return { pinned = {}, quarantined = {}, allowed = {} }
 end
 
----@return {pinned: table<string, table>, quarantined: table<string, table>}
+---@return {pinned: table<string, table>, quarantined: table<string, table>, allowed: table<string, string>}
 function M.read()
   local f = io.open(M.path(), "r")
   if not f then
@@ -29,6 +30,7 @@ function M.read()
   end
   data.pinned = data.pinned or {}
   data.quarantined = data.quarantined or {}
+  data.allowed = data.allowed or {}
   return data
 end
 

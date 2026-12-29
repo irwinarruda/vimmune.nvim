@@ -1,6 +1,6 @@
--- Everything vimmune needs from lazy.nvim: the Audit button in the :Lazy view,
--- fetching, listing pending updates, updating to an exact commit, pinning and
--- uninstalling.
+-- Everything vimmune needs from lazy.nvim's manager: fetching, listing pending
+-- updates and installed plugins, updating to an exact commit, pinning and
+-- uninstalling. What happens inside the :Lazy window is vimmune.guard's job.
 local M = {}
 
 ---@class vimmune.Update
@@ -9,66 +9,73 @@ local M = {}
 ---@field from string installed commit
 ---@field to string commit lazy would check out
 ---@field branch? string
----@field pinned boolean pinned by an earlier failed audit
+---@field held boolean vimmune.json blocks exactly this commit
 
--- Adds "Audit (<key>)" next to Update in the :Lazy header, binds the key in
--- that view, and makes `:Lazy audit` work. The view binds keys when it opens,
--- so this has to run before :Lazy is first shown.
-function M.inject(key)
-  local ok, ViewConfig = pcall(require, "lazy.view.config")
-  if not ok or not key then
-    return
-  end
-  ViewConfig.commands.audit = {
-    id = 3.5, -- the header sorts by id: right after Update (3)
-    button = true,
-    key = key,
-    desc = "Audit pending updates with vimmune, then install the approved ones",
-  }
-  require("lazy.view.commands").commands.audit = function()
-    require("vimmune").audit()
-  end
-end
+---@class vimmune.Installed
+---@field name string
+---@field plugin LazyPlugin
+---@field commit? string
 
--- Runs lazy's own check (git fetch for every plugin) and calls back when done
-function M.check(cb)
-  require("lazy.manage").check({ show = false }):wait(function()
-    vim.schedule(cb)
+M.updates = {} ---@type table<string, vimmune.Update>
+M.installed = {} ---@type table<string, vimmune.Installed>
+local fresh = false
+
+-- Fetches (every plugin, or the ones given) with lazy's own check
+---@param cb fun()
+---@param plugins? LazyPlugin[]
+function M.check(cb, plugins)
+  require("lazy.manage").check({ show = false, plugins = plugins }):wait(function()
+    vim.schedule(function()
+      M.refresh()
+      cb()
+    end)
   end)
 end
 
--- Plugins whose installed commit differs from the commit lazy would update to.
--- Plugins you pinned yourself are skipped. Plugins vimmune pinned are included
--- once upstream moves past the commit that was blocked.
----@param pinned table<string, table> vimmune.json pinned entries
----@return vimmune.Update[]
-function M.pending(pinned)
+-- Reads what is installed and what lazy would update to, from what git already
+-- fetched. Plugins you pinned yourself are left out of the updates; plugins
+-- vimmune pinned stay in, marked as held while upstream has nothing newer.
+function M.refresh()
   local Config = require("lazy.core.config")
   local Git = require("lazy.manage.git")
-  local ret = {}
+  local pinned = require("vimmune.store").read().pinned
+  M.updates, M.installed, fresh = {}, {}, true
   for name, plugin in pairs(Config.plugins) do
-    local guarded = pinned[name]
-    if plugin.url and plugin._.installed and not plugin._.is_local and (guarded or not plugin.pin) then
+    if plugin.url and plugin._.installed and not plugin._.is_local then
       local info = Git.info(plugin.dir)
-      local ok, target = pcall(Git.get_target, plugin)
-      if info and ok and target and target.commit and info.commit ~= target.commit then
-        if not (guarded and guarded.blocked == target.commit) then
-          ret[#ret + 1] = {
+      M.installed[name] = { name = name, plugin = plugin, commit = info and info.commit }
+      local guarded = pinned[name]
+      if info and (guarded or not plugin.pin) then
+        local ok, target = pcall(Git.get_target, plugin)
+        if ok and target and target.commit and info.commit ~= target.commit then
+          M.updates[name] = {
             name = name,
             plugin = plugin,
             from = info.commit,
             to = target.commit,
             branch = target.branch,
-            pinned = guarded ~= nil,
+            held = guarded ~= nil and guarded.blocked == target.commit,
           }
         end
       end
     end
   end
-  table.sort(ret, function(a, b)
-    return a.name:lower() < b.name:lower()
+end
+
+function M.ensure()
+  if not fresh then
+    M.refresh()
+  end
+end
+
+-- The names of a table of updates or plugins, in lazy's order
+---@return string[]
+function M.names(map)
+  local names = vim.tbl_keys(map)
+  table.sort(names, function(a, b)
+    return a:lower() < b:lower()
   end)
-  return ret
+  return names
 end
 
 ---@param name string
