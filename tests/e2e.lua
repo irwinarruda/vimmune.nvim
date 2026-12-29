@@ -46,7 +46,7 @@ local function at(name)
   return sh(plugins .. "/" .. name, "git", "rev-parse", "HEAD")
 end
 
-local NAMES = { "evil.nvim", "tidy.nvim", "worse-evil.nvim" }
+local NAMES = { "calm.nvim", "evil.nvim", "tidy.nvim", "worse-evil.nvim" }
 local v = {} -- name -> commits by version
 for _, name in ipairs(NAMES) do
   v[name] = { release(name, 1) }
@@ -252,6 +252,171 @@ step("a malicious package is uninstalled, and lazy keeps it out", function()
   wait("lazy to drop it", function()
     return lazy.get("worse-evil.nvim") == nil
   end)
+end)
+
+-- Changes a plugin's spec like an edit of your config, and has lazy reload it
+local function respec(name, changes)
+  for _, plugin in ipairs(spec) do
+    if plugin.name == name then
+      for k, value in pairs(changes) do
+        plugin[k] = value ~= vim.NIL and value or nil
+      end
+    end
+  end
+  require("lazy.core.plugin").load()
+end
+local function answer(key)
+  wait("the question", function()
+    return vim.bo.filetype == "vimmune_confirm"
+  end)
+  press(key)
+end
+local function idle()
+  wait("the end", function()
+    local n = review.counts()
+    return n.running + n.queued == 0 and next(status.updating) == nil
+  end)
+end
+
+step("'!' past a running audit: a block still finds what was installed", function()
+  review.release("evil.nvim")
+  lazy.refresh()
+  v["evil.nvim"][4] = release("evil.nvim", 4)
+  check()
+  vim.env.FAKE_DELAY = "1000"
+  review.start({ "evil.nvim" }, "update")
+  v["evil.nvim"][5] = release("evil.nvim", 5) -- lazy fetches again, so this goes in
+  ui.hub()
+  guard.request("update", { "evil.nvim" })
+  answer("!")
+  assert(not ui.visible(), "lazy's window opens under the hub")
+  wait("update", function()
+    return at("evil.nvim") == v["evil.nvim"][5]
+  end)
+  idle()
+  vim.env.FAKE_DELAY = nil
+  eq(state("evil.nvim"), "blocked")
+  require("vimmune.ui.hub").quarantine("evil.nvim")
+  answer("x")
+  wait("the version before", function()
+    return at("evil.nvim") == v["evil.nvim"][2]
+  end)
+  idle()
+end)
+
+step("two updates that wait for their audits both go in", function()
+  release("tidy.nvim", 5)
+  release("calm.nvim", 2)
+  check()
+  vim.env.FAKE_DELAY = "300"
+  for _, name in ipairs({ "tidy.nvim", "calm.nvim" }) do
+    guard.request("update", { name })
+    answer("a")
+  end
+  vim.env.FAKE_DELAY = nil
+  wait("both", function()
+    return at("tidy.nvim") == sh(tmp .. "/up/tidy.nvim", "git", "rev-parse", "HEAD")
+      and at("calm.nvim") == sh(tmp .. "/up/calm.nvim", "git", "rev-parse", "HEAD")
+  end)
+  idle()
+end)
+
+step("your own pin wins, over a pass and over a vimmune pin", function()
+  local was = at("tidy.nvim")
+  release("tidy.nvim", 6)
+  check()
+  review.start({ "tidy.nvim" }, "update")
+  idle()
+  eq(state("tidy.nvim"), "passed")
+  respec("tidy.nvim", { pin = true })
+  respec("evil.nvim", { pin = true })
+  guard.request("update", { "tidy.nvim" })
+  vim.wait(300)
+  idle()
+  eq(at("tidy.nvim"), was)
+  eq(lazy.updates["evil.nvim"], nil)
+  respec("tidy.nvim", { pin = vim.NIL })
+  respec("evil.nvim", { pin = vim.NIL })
+  lazy.refresh()
+  assert(lazy.updates["evil.nvim"], "vimmune's pin still lists what it holds")
+end)
+
+step("a short commit in a spec is an update once", function()
+  local to = sh(tmp .. "/up/tidy.nvim", "git", "rev-parse", "HEAD")
+  respec("tidy.nvim", { commit = to:sub(1, 7) })
+  lazy.refresh()
+  eq(lazy.updates["tidy.nvim"].to, to)
+  guard.request("update", { "tidy.nvim" })
+  wait("update", function()
+    return at("tidy.nvim") == to
+  end)
+  idle()
+  eq(lazy.updates["tidy.nvim"], nil)
+  respec("tidy.nvim", { commit = vim.NIL })
+end)
+
+step("a new url is a fresh install, never an audited update", function()
+  release("calm.nvim", 3)
+  check()
+  review.start({ "calm.nvim" }, "update")
+  idle()
+  eq(state("calm.nvim"), "passed")
+  local fork = release("fork.nvim", 1)
+  respec("calm.nvim", { url = "file://" .. tmp .. "/up/fork.nvim" })
+  guard.request("update", { "calm.nvim" })
+  wait("the clone", function()
+    return vim.uv.fs_stat(plugins .. "/calm.nvim/plugin/fork.lua") ~= nil
+  end)
+  wait("a word about it", function()
+    return table.concat(said, "\n"):find("installed calm.nvim from a new url, not audited", 1, true) ~= nil
+  end)
+  eq({ at("calm.nvim"), state("calm.nvim") }, { fork, "none" })
+end)
+
+step("X works on a malicious package whose last audit failed", function()
+  release("late-evil.nvim", 1)
+  sh(tmp, "git", "clone", "-q", "file://" .. tmp .. "/up/late-evil.nvim", plugins .. "/late-evil.nvim")
+  spec[#spec + 1] = { url = "file://" .. tmp .. "/up/late-evil.nvim", name = "late-evil.nvim" }
+  respec("late-evil.nvim", {})
+  lazy.refresh()
+  local options = require("vimmune.config").options
+  options.auto_uninstall = false
+  review.start({ "late-evil.nvim" }, "package")
+  idle()
+  eq(state("late-evil.nvim"), "malicious")
+  local cmd = options.providers.claude.cmd
+  options.providers.claude.cmd = "false"
+  review.start({ "late-evil.nvim" }, "package")
+  idle()
+  options.providers.claude.cmd = cmd
+  require("vimmune.ui.hub").quarantine("late-evil.nvim")
+  answer("x")
+  wait("the quarantine", function()
+    return not vim.uv.fs_stat(plugins .. "/late-evil.nvim")
+  end)
+end)
+
+step("the hub keeps its keys, and Audit finds the plugin under the cursor", function()
+  ui.hub()
+  press("2")
+  vim.cmd("bdelete")
+  require("lazy.view.commands").commands.audit()
+  ui.hub({ tab = "plugins", focus = "tidy.nvim" })
+  assert(vim.fn.maparg("q", "n") ~= "" or vim.fn.maparg("q", "n", false, true).callback, "no keys after :bdelete")
+  eq(vim.api.nvim_get_current_line():match("tidy.nvim"), "tidy.nvim")
+  ui.close()
+end)
+
+step("an unwritable vimmune.json does not lose the verdict", function()
+  v["evil.nvim"][6] = release("evil.nvim", 6)
+  check()
+  local file = assert(io.open(store.path(), "w"))
+  file:write("<<<<<<< HEAD\n")
+  file:close()
+  review.start({ "evil.nvim" }, "update")
+  idle()
+  eq(state("evil.nvim"), "blocked")
+  has("could not update vimmune.json", table.concat(said, "\n"))
 end)
 
 print(("\n%d passed, 0 failed"):format(passed))

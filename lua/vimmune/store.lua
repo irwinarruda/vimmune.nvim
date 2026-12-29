@@ -16,7 +16,10 @@ local function empty()
   return { pinned = {}, quarantined = {}, allowed = {} }
 end
 
----@return {pinned: table<string, table>, quarantined: table<string, table>, allowed: table<string, string>}
+-- A file that is there but does not parse, say after a git merge that left its
+-- markers in, reads as empty too, and `err` says so: nobody may write over it.
+---@return {pinned: table<string, table>, quarantined: table<string, table>, allowed: table<string, string>} data
+---@return string? err
 function M.read()
   local f = io.open(M.path(), "r")
   if not f then
@@ -25,8 +28,10 @@ function M.read()
   local text = f:read("*a")
   f:close()
   local ok, data = pcall(vim.json.decode, text, { luanil = { object = true, array = true } })
-  if not ok or type(data) ~= "table" then
+  if not text:find("%S") then
     return empty()
+  elseif not ok or type(data) ~= "table" then
+    return empty(), M.path() .. " is not valid JSON, so what it blocks is not blocked. Fix it by hand."
   end
   data.pinned = data.pinned or {}
   data.quarantined = data.quarantined or {}
@@ -62,16 +67,23 @@ end
 M.encode = encode
 
 function M.write(data)
-  local path = M.path()
+  -- through a link, so dotfiles that link the file in keep it
+  local path = vim.uv.fs_realpath(M.path()) or M.path()
   vim.fn.mkdir(vim.fn.fnamemodify(path, ":h"), "p")
-  local f = assert(io.open(path, "w"))
+  -- in one step: another Neovim may be reading it
+  local tmp = ("%s.%d.tmp"):format(path, vim.uv.os_getpid())
+  local f = assert(io.open(tmp, "w"))
   f:write(encode(data, 0), "\n")
   f:close()
+  assert(vim.uv.fs_rename(tmp, path))
 end
 
 ---@param fn fun(data: table)
 function M.update(fn)
-  local data = M.read()
+  local data, err = M.read()
+  if err then
+    error(err, 0)
+  end
   fn(data)
   M.write(data)
   return data

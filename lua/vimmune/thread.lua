@@ -5,6 +5,7 @@ local uv = vim.uv
 
 ---@class vimmune.Item
 ---@field id string
+---@field key string
 ---@field kind "request"|"reasoning"|"message"|"tool"|"notice"
 ---@field title? string
 ---@field detail? string
@@ -41,6 +42,8 @@ local uv = vim.uv
 ---@field usage {context?: integer, output: integer}
 ---@field cost? number
 ---@field session? vimmune.Session
+---@field fence? string the tag its verdict block must carry
+---@field stopping? boolean stopped before the reviewer started
 ---@field ws? string
 local Thread = {}
 Thread.__index = Thread
@@ -130,6 +133,7 @@ end
 function Thread:push(item)
   seq = seq + 1
   item.id = item.id or ("vimmune-" .. seq)
+  item.key = "item-" .. seq -- ids come from the reviewer and can repeat
   item.text = item.text or ""
   item.started = item.started or uv.now()
   item.status = item.status or "completed"
@@ -190,7 +194,8 @@ end
 function Thread:apply(ev)
   local t = ev.type
   if t == "session.started" then
-    self.model = ev.model or self.model
+    -- a follow-up may run on another model; the verdict keeps its own
+    self.model = not self.verdict and ev.model or self.model
   elseif t == "item.started" then
     local item = self:ensure(ev.item_id, ev.item_type)
     item.title = ev.title or item.title or (ev.item_type == "plan" and "Plan" or nil)

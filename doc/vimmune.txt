@@ -161,8 +161,8 @@ fetched live from each CLI.
   j k 1-9       move, or pick by number
   <Tab>         next provider
   h l           between models and reasoning
-  /             search every provider
-  f             star a model
+  type          search every provider (`/` or `i` for an empty search)
+  *             star a model
   <CR>          use it
 
 The choice applies to the next audits, is saved per machine in
@@ -210,8 +210,8 @@ verdict.
   hits stay on screen whatever the verdict says.
 - Audits use your CLI's quota, and with `auto_audit` they start when |:Lazy|
   shows pending updates. A commit is only audited once.
-- Only updates wait. First installs, `:Lazy restore` and headless runs go
-  through without an audit; blocks already in the security file still hold in
+- Only updates wait. First installs (also a plugin whose `url` you change),
+  `:Lazy restore` and headless runs go through without an audit; blocks already in the security file still hold in
   headless updates.
 - agy keeps every conversation in its own history.
 - The build step of an approved update runs as part of the update.

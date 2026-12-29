@@ -100,10 +100,12 @@ function M.open(q)
     else
       vim.bo[buf].bufhidden = "wipe"
       win = api.nvim_open_win(buf, true, vim.tbl_extend("error", conf, { style = "minimal", border = "rounded", zindex = 90 }))
+      vim.wo[win].winfixbuf = true
       vim.wo[win].cursorline = true
       vim.wo[win].winhighlight = "Normal:NormalFloat"
     end
-    api.nvim_win_set_cursor(win, { cursor, 2 })
+    -- a list too long for the screen starts at its top
+    api.nvim_win_set_cursor(win, { #q.choices == 0 and #L.lines > conf.height and 1 or cursor, 2 })
   end
   draw()
 
@@ -116,7 +118,9 @@ function M.open(q)
   api.nvim_create_autocmd("CursorMoved", {
     buffer = buf,
     callback = function()
-      if win and not row() then
+      -- a list taller than the window has to scroll
+      local fits = win and api.nvim_buf_line_count(buf) <= api.nvim_win_get_height(win)
+      if fits and not row() then
         local first, last = math.huge, 0
         for l in pairs(rows) do
           first, last = math.min(first, l), math.max(last, l)

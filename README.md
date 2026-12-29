@@ -71,10 +71,13 @@ In an open audit: `i` asks a question, `r` audits again, `<Tab>` folds a block,
 ## How an audit works
 
 Each plugin gets its own reviewer, three at a time. vimmune writes a workspace
-with the full diff, a snapshot of the new commit and a quick pattern scan for
+with the full diff, a snapshot of the new commit exactly as lazy will write it
+to disk (submodules included for both) and a quick pattern scan for
 red flags (reads of `~/.ssh` or `~/.aws`, `curl`, `loadstring`, base64 blobs,
 shell profile writes, text aimed at AI reviewers...), and the reviewer reads
-from there. No verdict means nothing changes: passing is the only way in.
+from there. If any of that can't be collected, the audit fails. No verdict
+means nothing changes: passing is the only way in. The verdict has to carry a
+tag made up for that one audit, so code can't bring its own.
 
 A whole-package audit reads everything that is installed instead of a diff. If
 it finds malware, the plugin is quarantined in `vimmune.json` and uninstalled,
@@ -124,8 +127,8 @@ each CLI, so you see what your accounts can use.
 | `j` `k`, `1`-`9` | move, or pick by number |
 | `<Tab>` | next provider |
 | `h` `l` | between models and reasoning |
-| `/` | search every provider |
-| `f` | star a model |
+| type | search every provider (`/` or `i` for an empty search) |
+| `*` | star a model |
 | `<CR>` | use it |
 
 The choice applies to the next audits (a running one keeps its model), is
@@ -233,8 +236,8 @@ verdict, for statuslines and the like.
   screen whatever the verdict says.
 - Audits use your CLI's quota, and with `auto_audit` they start when `:Lazy`
   shows pending updates. A commit is only audited once.
-- Only updates wait. First installs and `:Lazy restore` go through without an
-  audit, and so do headless runs (`nvim --headless "+Lazy! update"`), which
+- Only updates wait. First installs (a plugin whose `url` you change is one
+  too) and `:Lazy restore` go through without an audit, and so do headless runs (`nvim --headless "+Lazy! update"`), which
   cannot answer a question; blocks already in `vimmune.json` still hold there.
 - `agy` keeps every conversation in its own history, and always lets its
   reviewer read the temp folder.

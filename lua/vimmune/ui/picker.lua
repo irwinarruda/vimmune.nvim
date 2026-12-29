@@ -8,7 +8,7 @@ local M = {}
 
 local api = vim.api
 
-local RAIL, SIDE = 6, 20
+local RAIL, SIDE = 6, 27
 local STAR = "favorites"
 
 ---@class vimmune.PickerRow
@@ -17,6 +17,7 @@ local STAR = "favorites"
 ---@field key string
 
 local S = {
+  buf = nil, ---@type integer?
   win = nil, ---@type integer?
   search_win = nil, ---@type integer?
   tab = STAR,
@@ -100,7 +101,7 @@ local function empty_text()
   if S.query ~= "" then
     return { "No model matches", "" }
   elseif S.tab == STAR then
-    return { "No favorites yet", "f stars a model" }
+    return { "No favorites yet", "* stars a model" }
   elseif S.errors[S.tab] then
     return { "Not available", S.errors[S.tab] }
   end
@@ -114,17 +115,19 @@ local function title()
   return (" Model for the next audits · %s "):format(whose)
 end
 
+-- A narrow screen has no room for the reasoning column
 local function layout()
-  local width = math.min(78, vim.o.columns - 4)
+  local width = math.min(84, vim.o.columns - 4)
   local height = math.min(18, vim.o.lines - 6)
-  return width, height, width - RAIL - SIDE - 4
+  local side = width >= 60
+  return width, height, width - RAIL - (side and SIDE + 4 or 2), side
 end
 
 local function render()
   if not (S.win and api.nvim_win_is_valid(S.win)) then
     return
   end
-  local width, height, list_w = layout()
+  local width, height, list_w, side = layout()
   local shown = height - 2
   if S.index < S.top then
     S.top = S.index
@@ -193,9 +196,12 @@ local function render()
     end
 
     -- right: the efforts that model takes
-    chunks[#chunks + 1] = sep
-    if line == 1 then
-      chunks[#chunks + 1] = { "Reasoning", "VimmuneDim" }
+    chunks[#chunks + 1] = side and sep or { "" }
+    if not side then
+      levels = {}
+    elseif line == 1 then
+      local whose = D.clip(picked and picked.model.name or "", SIDE - 12)
+      chunks[#chunks + 1] = { "Reasoning" .. string.rep(" ", SIDE - 10 - api.nvim_strwidth(whose)) .. whose, "VimmuneDim" }
     elseif line == 2 then
       chunks[#chunks + 1] = { string.rep("─", SIDE - 1), "VimmuneGutter" }
     elseif levels[line - 2] then
@@ -212,7 +218,7 @@ local function render()
     end
     L:add(chunks)
   end
-  D.paint(api.nvim_win_get_buf(S.win), L)
+  D.paint(S.buf, L)
   api.nvim_win_set_config(S.win, { title = title(), title_pos = "center" })
   -- the cursor sits on the selection, so screen readers and plugins follow it
   local line = #S.rows == 0 and 1 or S.index - S.top + 3
@@ -264,7 +270,8 @@ end
 
 local function set_focus(focus)
   local row = S.rows[S.index]
-  S.focus = focus == "efforts" and row and #row.model.efforts > 0 and "efforts" or "models"
+  local _, _, _, side = layout()
+  S.focus = side and focus == "efforts" and row and #row.model.efforts > 0 and "efforts" or "models"
   render()
 end
 
@@ -299,8 +306,13 @@ local function star()
 end
 
 -- The search line becomes editable while you type; the list filters live
-local function search()
+---@param first? string the letter that started it
+local function search(first)
   local _, _, list_w = layout()
+  if first then
+    S.query, S.index, S.top = first, 1, 1
+    refresh()
+  end
   local buf = api.nvim_create_buf(false, true)
   vim.bo[buf].bufhidden = "wipe"
   vim.bo[buf].buftype = "nofile"
@@ -319,6 +331,7 @@ local function search()
     border = "none",
     zindex = 81,
   })
+  vim.wo[S.search_win].winfixbuf = true
   vim.wo[S.search_win].winhighlight = "Normal:NormalFloat"
   local function leave()
     vim.cmd.stopinsert()
@@ -379,9 +392,9 @@ local function keymaps()
     ["<Tab>"] = { call(step_tab, 1), "Next provider" },
     ["<S-Tab>"] = { call(step_tab, -1), "Previous provider" },
     ["<CR>"] = { choose, "Use this model" },
-    ["/"] = { search, "Search" },
-    i = { search, "Search" },
-    f = { star, "Star" },
+    ["/"] = { call(search), "Search" },
+    i = { call(search), "Search" },
+    ["*"] = { star, "Star" },
     q = { close, "Close" },
     ["<Esc>"] = {
       function()
@@ -394,6 +407,11 @@ local function keymaps()
     },
   }
   maps["<Down>"], maps["<Up>"], maps["<Right>"], maps["<Left>"] = maps.j, maps.k, maps.l, maps.h
+  -- any other letter starts a search with it
+  for c in ("abcdefghijklmnopqrstuvwxyz"):gmatch(".") do
+    maps[c] = maps[c] or { call(search, c), "Search" }
+    maps[c:upper()] = { call(search, c), "Search" }
+  end
   for i = 1, 9 do
     maps[tostring(i)] = {
       function()
@@ -431,11 +449,16 @@ function M.open()
   end
   S.tab = next(config().favorites()) and STAR or config().options.provider
   S.query, S.index, S.top, S.focus, S.efforts, S.rows = "", 1, 1, "models", {}, {}
-  local width, height = layout()
+  local width, height, _, side = layout()
   local buf = D.buffer("vimmune_picker", keymaps())
+  S.buf = buf
   vim.bo[buf].bufhidden = "wipe"
   local footer = { { " ", "FloatBorder" } }
-  for _, k in ipairs({ { "<Tab>", "provider" }, { "h l", "reasoning" }, { "/", "search" }, { "f", "star" }, { "<CR>", "use" } }) do
+  local keys = { { "<Tab>", "provider" }, { "a-z", "search" }, { "*", "star" }, { "<CR>", "use" } }
+  if side then
+    table.insert(keys, 2, { "h l", "reasoning" })
+  end
+  for _, k in ipairs(keys) do
     footer[#footer + 1] = { k[1], "VimmuneKey" }
     footer[#footer + 1] = { " " .. k[2] .. "  ", "FloatFooter" }
   end
@@ -453,6 +476,7 @@ function M.open()
     footer_pos = "center",
     zindex = 80,
   })
+  vim.wo[S.win].winfixbuf = true
   vim.wo[S.win].wrap = false
   vim.wo[S.win].winhighlight = "Normal:NormalFloat"
   api.nvim_create_autocmd("WinClosed", {

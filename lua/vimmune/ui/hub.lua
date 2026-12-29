@@ -37,11 +37,11 @@ end
 
 ---@param opts {tab?: string, focus?: string}
 function M.enter(opts)
-  if opts.focus and S.tab == "plugins" then
-    S.open[opts.focus] = true
-  end
   if opts.tab and opts.tab ~= S.tab then
     S.tab, S.selected, M.rows = opts.tab, {}, nil
+  end
+  if opts.focus and S.tab == "plugins" then
+    S.open[opts.focus] = true
   end
 end
 
@@ -167,9 +167,11 @@ local function rows_of(tab, wide)
     end
     return rows
   end
-  for _, t in ipairs(review().threads) do
-    if t:auditing() then
-      rows[#rows + 1] = live_row(t)
+  -- in the order they run
+  local threads = review().threads
+  for i = #threads, 1, -1 do
+    if threads[i]:auditing() then
+      rows[#rows + 1] = live_row(threads[i])
     end
   end
   for _, e in ipairs(history.list()) do
@@ -522,8 +524,9 @@ function M.quarantine(name)
       },
     })
   end
-  local thread = review().latest(name, "package")
-  if s.state ~= "malicious" or not thread then
+  -- the audit that found it, which a later one without a verdict does not undo
+  local thread = s.state == "malicious" and review().open(s.entry.id)
+  if not thread then
     return vim.notify("vimmune: nothing bad is installed there", vim.log.levels.INFO)
   end
   require("vimmune.ui.confirm").open({
@@ -732,7 +735,8 @@ local function keymaps()
 end
 
 function M.buf()
-  if not (S.buf and api.nvim_buf_is_valid(S.buf)) then
+  -- :bdelete only unloads it, and takes the keys with it
+  if not (S.buf and api.nvim_buf_is_loaded(S.buf)) then
     local maps = keymaps()
     S.buf = D.buffer("vimmune", maps)
     for _, lhs in ipairs({ "<Space>", "a", "s", "u" }) do
